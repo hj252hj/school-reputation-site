@@ -226,11 +226,12 @@ async function main() {
       const m = userMsg.match(/<posts>\n([\s\S]*?)\n<\/posts>/)
       const promptPosts = JSON.parse(m[1])
       const firstTitle = promptPosts[0].title
+      const firstSentence = String(promptPosts[0].plainExcerpt || '').split(/[。！？]/)[0] || firstTitle
       return new Response(JSON.stringify({
         choices: [{
           message: {
             content: JSON.stringify({
-              claims: [{ text: firstTitle + '，宿舍条件与居住体验有真实反馈', refs: [0] }],
+              claims: [{ text: firstTitle + '：' + firstSentence, refs: [0] }],
             }),
           },
         }],
