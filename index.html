@@ -1,0 +1,111 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="description" content="基于公开真实讨论的择校口碑参考站，逐条溯源，不编造。">
+  <title>择校口碑站 · 基于真实公开讨论</title>
+  <link rel="stylesheet" href="styles.css">
+  <script>
+    // 默认不 mock、不填任何真实学校/人名；如需覆盖 API 地址，用 ?api=https://... 传入。
+    window.APP_CONFIG = Object.assign({
+      API_BASE: '',
+      MOCK: false,
+      DEBUG: false,
+    }, (function () {
+      try {
+        var p = new URLSearchParams(location.search);
+        var o = {};
+        if (p.get('api')) o.API_BASE = p.get('api');
+        if (p.get('mock') === '1') o.MOCK = false; // 固定关闭，避免误开启假数据
+        return o;
+      } catch (e) { return {}; }
+    })());
+  </script>
+</head>
+<body>
+  <header class="site-header">
+    <div class="wrap header-inner">
+      <div class="brand">
+        <span class="brand-mark">择</span>
+        <div>
+          <h1>择校口碑站</h1>
+          <p class="subtitle">基于公开真实讨论 · 每条结论可溯源 · 不编造</p>
+        </div>
+      </div>
+      <nav class="nav" id="nav">
+        <a href="#home" class="nav-link active" data-view="home">首页</a>
+        <a href="#school" class="nav-link" data-view="school">学校口碑</a>
+        <a href="#mentor" class="nav-link" data-view="mentor">导师参考</a>
+        <a href="#compare" class="nav-link" data-view="compare">两校对比</a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="wrap">
+    <section id="home" class="view active">
+      <div class="hero">
+        <div class="hero-copy">
+          <h2>看真实口碑，先看你关心的那一维</h2>
+          <p>本站对已同步的高校直接展示预置的真实公开讨论；未同步的学校尝试实时查询，失败时提供友好提示。所有内容保留原文链接，方便你自己判断。</p>
+          <div class="search-row">
+            <input id="school-input" type="search" placeholder="输入高校名称，如：某双一流高校 / 某师范院校" aria-label="搜索高校">
+            <button id="school-search" class="primary">查口碑</button>
+          </div>
+          <div class="search-row secondary">
+            <input id="mentor-school-input" type="search" placeholder="输入高校名称，如：某师范院校" aria-label="导师所属高校">
+            <input id="mentor-input" type="search" placeholder="输入导师姓名，如：示例导师" aria-label="搜索导师">
+            <button id="mentor-search" class="primary">查导师</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="section-head">
+        <h3>预置热门校</h3>
+        <span class="hint">首屏直出，零等待 · 仅展示已同步的真实数据</span>
+      </div>
+      <div id="school-cards" class="card-grid"></div>
+
+      <div class="section-head">
+        <h3>知乎热榜议题</h3>
+        <span class="hint">点击标题可检索相关讨论 · 失败时展示预置快照</span>
+      </div>
+      <div id="hot-list" class="hot-grid"></div>
+    </section>
+
+    <section id="school" class="view">
+      <div class="crumb"><a href="#home" data-view="home">返回首页</a> / <span id="school-title">学校口碑</span></div>
+      <div id="school-meta" class="meta-bar"></div>
+      <div id="school-tips" class="notice"></div>
+      <div id="tabs" class="tabs"></div>
+      <div id="school-content" class="content"></div>
+    </section>
+
+    <section id="mentor" class="view">
+      <div class="crumb"><a href="#home" data-view="home">返回首页</a> / 导师参考</div>
+      <div class="notice">口碑推荐，非全面评价 · 仅收录公开正面讨论，未收录不代表负面</div>
+      <div id="mentor-result" class="content"></div>
+    </section>
+
+    <section id="compare" class="view">
+      <div class="crumb"><a href="#home" data-view="home">返回首页</a> / 两校对比</div>
+      <div class="compare-form">
+        <input id="compare-a" type="search" placeholder="输入高校 A，如：某双一流高校">
+        <span>对比</span>
+        <input id="compare-b" type="search" placeholder="输入高校 B，如：某师范院校">
+        <button id="compare-run" class="primary">开始对比</button>
+      </div>
+      <div id="compare-result" class="content"></div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap">
+      <p>本站仅整理互联网上已公开的讨论，不代替你做决定，也不对任何学校或老师作评价。</p>
+      <p>宣传示例均为占位文字；检索结果与原文链接由用户主动触发后呈现。来源标注：预置数据 / 24小时缓存 / 实时查询 / 原文摘录 / 额度用尽返缓存。</p>
+    </div>
+  </footer>
+
+  <script src="app.js"></script>
+</body>
+</html>
