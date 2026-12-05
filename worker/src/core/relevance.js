@@ -144,6 +144,16 @@ export function aliasHits(text, alias) {
   const hay = String(text || "");
   const a = String(alias || "");
   if (!a) return false;
+  // 先检测「同前缀不同后缀」的竞争校名：目标校去掉大学/学院后缀得到词干，
+  // 若文本出现「词干 + 另一种后缀（学院/大学/职业学院/技术学院等）」且不等于目标全名，
+  // 则是另一所学校，整条不命中目标校。
+  const stem = a.replace(/(?:职业|师范|理工|科技|工业|交通|农业)?(?:大学|学院)$/, "");
+  if (stem.length >= 2) {
+    const competitor = new RegExp(stem + '(?:职业|师范|理工|科技|工业|交通|农业)?(?:学院|大学|学校)', 'g');
+    for (const m of hay.matchAll(competitor)) {
+      if (m[0] !== a) return false;
+    }
+  }
   // 遍历所有出现位置：只要有一处是「完整校名/确认别名」且不构成更长校名，就算命中。
   let from = 0;
   for (;;) {

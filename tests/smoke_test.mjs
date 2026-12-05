@@ -691,6 +691,7 @@ async function main() {
       { id: 'a', title: '下沉寝室一线，倾听学生心声-江西财经职业学院', plainExcerpt: '江西财经职业学院寝室' },
       { id: 'b', title: '舌尖上的校园-《河南科技学院报》', plainExcerpt: '河南科技学院报美食' },
       { id: 'c', title: '关于规范河南科技学院校园招聘的通知', plainExcerpt: '河南科技学院招聘通知' },
+      { id: 'g', title: '河南科技学院学生宿舍管理办法(修订)-计算机科学与技术学院', plainExcerpt: '河南科技学院宿舍管理办法' },
       { id: 'd', title: '江西财经大学现代经济管理学院宿舍条件', plainExcerpt: '江西财经大学现代经济管理学院宿舍' },
       { id: 'e', title: '江西财经大学宿舍很好', plainExcerpt: '江西财经大学宿舍四人间' },
       { id: 'f', title: '河南科技大学食堂不错', plainExcerpt: '河南科技大学食堂便宜' },
