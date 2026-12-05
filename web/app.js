@@ -21,6 +21,7 @@ const state = {
   dimension: 'dorm',
   apiOnline: null,
   hotTopic: '',
+  queryNormalization: null,
 }
 
 const $ = (sel) => document.querySelector(sel)
@@ -143,6 +144,7 @@ async function openSchool(name) {
   state.school = name
   state.dimension = 'dorm'
   state.hotTopic = ''
+  state.queryNormalization = null
   showView('school')
   $('#school-title').textContent = name
   $('#school-meta').innerHTML = ''
@@ -160,6 +162,9 @@ async function openSchool(name) {
   if (live && live.dimensions && Object.keys(live.dimensions).length) {
     // 任一维度取「预置 + 实时去重」后的全集，条数不得少于预置；AI 归纳 claims 也取并集
     const merged = presetCard ? mergeSchoolCards(presetCard, live) : live
+    if (live.queryNormalization && live.queryNormalization.normalized) {
+      state.queryNormalization = live.queryNormalization
+    }
     if (state.school === name && !state.hotTopic) renderSchool(merged, live.meta, preset)
   } else if (!preset || preset.status !== 'ready') {
     $('#school-tips').textContent = '该校暂无预置真实数据，实时查询暂不可用。请稍后再试；本站不会编造内容。'
@@ -441,6 +446,8 @@ function renderSchool(data, meta, preset) {
   const relNote = data && data.relevance && data.relevance.note
   const relTier = data && data.relevance && data.relevance.tier
   $('#school-meta').innerHTML = sourceBadge(meta) +
+    (state.queryNormalization && state.queryNormalization.normalized
+      ? '<span class="badge ready">已按全称查询：' + esc(state.queryNormalization.fullName) + '</span>' : '') +
     (meta && meta.degraded === 'quota' ? '<span class="badge cache">今日额度已用尽，展示缓存</span>' : '') +
     '<span class="badge ' + (preset && preset.status === 'ready' ? 'ready' : 'pending') + '">' +
     (preset && preset.status === 'ready' ? '含预置兜底' : '实时扩展') + '</span>' +
@@ -452,7 +459,8 @@ function renderSchool(data, meta, preset) {
 
   $('#tabs').innerHTML = DIMENSIONS.map((d) => {
     const dimObj = data.dimensions && data.dimensions[d.key]
-    const cnt = dimObj ? dimObj.count : 0
+    // 按钮条数与列表条数统一按「去重后实际渲染的帖子」口径
+    const cnt = dimObj ? dedupePosts(collectLayerPosts(dimObj)).length : 0
     return '<button class="tab ' + (d.key === state.dimension ? 'active' : '') + '" data-dim="' + d.key + '">' +
       d.label + '（' + cnt + '）</button>'
   }).join('') + '<div class="count-note">' + esc(COUNT_NOTE_SCHOOL) + '</div>'
@@ -462,7 +470,8 @@ function renderSchool(data, meta, preset) {
   }))
 
   const dim = data.dimensions && data.dimensions[state.dimension]
-  if (!dim || !dim.count) {
+  const actualCount = dim ? dedupePosts(collectLayerPosts(dim)).length : 0
+  if (!dim || !actualCount) {
     $('#school-content').innerHTML = '<div class="insufficient">数据不足（0 条），该维度暂无可展示的真实公开讨论。</div>'
     return
   }

@@ -15,9 +15,10 @@ import {
   schoolQueryVariants,
 } from './search.js'
 import { schoolAliases } from './core/index.js'
+import { normalizeSchoolName } from './alias-normalize.js'
 
 // 缓存版本号：口碑卡生成规则变更（摘录锚定/维度闸门等）时递增，使旧规则下的 24h 缓存立即失效
-const CACHE_VER = 'v6:'
+const CACHE_VER = 'v7:'
 
 function corsHeaders(env) {
   return {
@@ -127,11 +128,12 @@ export function createWorker(options = {}) {
    */
   async function collectSchoolPosts(school) {
     const aliases = schoolAliases(school)
-    const variants = schoolQueryVariants(school, aliases)
+    // 查询词一律用输入校名归一化后的全称；别名只用于锚定，绝不作为查询词。
+    const queryName = normalizeSchoolName(school).fullName || school
     const primaryTerms = Object.values(DIMENSION_QUERY_TERMS).map((t) => t[0])
     const calls = []
     for (const term of primaryTerms) {
-      calls.push({ query: variants[0] + ' ' + term, channel: 'zhihu' })
+      calls.push({ query: queryName + ' ' + term, channel: 'zhihu' })
     }
     const results = await Promise.all(calls.map((c) => fetchWithRetry(c.query, c.channel)))
     const quotaErr = results.find((r) => !r.ok && r.quota)
@@ -149,8 +151,8 @@ export function createWorker(options = {}) {
       const term = primaryTerms[di]
       if ((dimItems[term] || []).length >= 3) return
       for (const syn of terms[di].slice(1, 3)) {
-        extra.push({ dim, query: school + ' ' + syn, channel: 'zhihu' })
-        if (variants[1]) extra.push({ dim, query: variants[1] + ' ' + syn, channel: 'global' })
+        extra.push({ dim, query: queryName + ' ' + syn, channel: 'zhihu' })
+        if (aliases[1]) extra.push({ dim, query: queryName + ' ' + syn, channel: 'global' })
       }
     })
     if (extra.length) {
@@ -357,20 +359,34 @@ export function createWorker(options = {}) {
         if (path === '/api/school') {
           const q = (url.searchParams.get('q') || '').trim()
           if (!q) return respond({ error: '缺少 q 参数' }, 400)
-          const r = await handleSchool(q)
-          return respond({ ok: r.ok, ...stripInternal(r.value), meta: r.meta })
+          const norm = normalizeSchoolName(q)
+          const r = await handleSchool(norm.fullName)
+          return respond({
+            ok: r.ok,
+            ...stripInternal(r.value),
+            school: norm.fullName,
+            queryNormalization: {
+              original: norm.original,
+              fullName: norm.fullName,
+              normalized: norm.normalized,
+            },
+            meta: r.meta,
+          })
         }
         if (path === '/api/mentor') {
           const q = (url.searchParams.get('q') || '').trim()
           const m = (url.searchParams.get('m') || '').trim()
           if (!q || !m) return respond({ error: '缺少 q 或 m 参数' }, 400)
-          const r = await handleMentor(q, m)
-          return respond({ ok: r.ok, ...r.value, meta: r.meta })
+          const norm = normalizeSchoolName(q)
+          const r = await handleMentor(norm.fullName, m)
+          return respond({ ok: r.ok, ...r.value, school: norm.fullName, queryNormalization: { original: norm.original, fullName: norm.fullName, normalized: norm.normalized }, meta: r.meta })
         }
         if (path === '/api/compare') {
-          const a = (url.searchParams.get('a') || '').trim()
-          const b = (url.searchParams.get('b') || '').trim()
-          if (!a || !b) return respond({ error: '缺少 a 或 b 参数' }, 400)
+          const aIn = (url.searchParams.get('a') || '').trim()
+          const bIn = (url.searchParams.get('b') || '').trim()
+          if (!aIn || !bIn) return respond({ error: '缺少 a 或 b 参数' }, 400)
+          const a = normalizeSchoolName(aIn).fullName
+          const b = normalizeSchoolName(bIn).fullName
           const r = await handleCompare(a, b)
           return respond({ ok: r.ok, ...r.value, meta: r.meta })
         }

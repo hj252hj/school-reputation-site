@@ -707,6 +707,48 @@ async function main() {
     assert.equal(matchesSchoolAlias('江西财经大学现代经济管理学院宿舍', sa('江西财经大学现代经济管理学院')), true)
   })
 
+  console.log('\n=== 9. 简称归一 + 按钮/列表计数一致 ===')
+  const { normalizeSchoolName } = await import('file://' + path.join(ROOT, 'worker/src/alias-normalize.js').replace(/\\/g, '/'))
+  check('简称 -> 全称映射覆盖要求与抽查项', () => {
+    const cases = {
+      '安庆师范': '安庆师范大学', '安师大': '安徽师范大学',
+      '江财': '江西财经大学', '河科大': '河南科技大学',
+      '江西财经': '江西财经大学', '河南科技': '河南科技大学',
+      '清华': '清华大学', '浙大': '浙江大学',
+    }
+    for (const [alias, full] of Object.entries(cases)) {
+      const r = normalizeSchoolName(alias)
+      assert.equal(r.fullName, full, alias + ' -> ' + r.fullName)
+      assert.equal(r.normalized, true, alias)
+    }
+    assert.equal(normalizeSchoolName('安庆师范大学').normalized, false)
+  })
+  await checkAsync('Worker /api/school?q=简称 返回全称与 normalized 标记', async () => {
+    const calls = []
+    const fetchImpl = async (url) => {
+      const q = new URL(url).searchParams.get('Query') || ''
+      calls.push(q)
+      const school = q.split(/\s+/)[0]
+      return new Response(JSON.stringify({ Code: 0, Data: { Items: [{
+        ContentID: 'x' + calls.length, Title: school + ' 宿舍有空调四人间',
+        Url: 'https://www.zhihu.com/answer/x' + calls.length, AuthorName: '知乎用户',
+        VoteUpCount: 5, CommentCount: 1,
+        EditTime: Math.floor(Date.now() / 1000) - 86400, ContentText: school + ' 宿舍有空调',
+        CommentInfoList: [],
+      }] } }), { status: 200 })
+    }
+    const w = createWorker({
+      env: { ZHIHU_API_KEY: 'unit-test-placeholder' },
+      counter: createCounter(), cache: createCache({ caches: null }), fetchImpl,
+    })
+    const res = await w.fetch(req('https://x.test/api/school?q=' + encodeURIComponent('安庆师范')))
+    const body = await res.json()
+    assert.equal(body.school, '安庆师范大学')
+    assert.equal(body.queryNormalization.normalized, true)
+    assert.equal(body.queryNormalization.original, '安庆师范')
+    assert.ok(calls.every((c) => c.startsWith('安庆师范大学')), '查询词未归一: ' + calls.slice(0, 3))
+  })
+
   console.log('\n=== 汇总 ===')
   console.log('PASS ' + pass + ' / FAIL ' + fail)
   if (fail) process.exitCode = 1
