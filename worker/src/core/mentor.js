@@ -11,7 +11,7 @@
  */
 
 import { normalizeAndDedupe, comparePosts } from "./classifier.js";
-import { schoolAliases } from "./relevance.js";
+import { schoolAliases, matchesSchoolAlias } from "./relevance.js";
 
 export const MENTOR_NOTE = "口碑推荐，非全面评价";
 export const MENTOR_DISCLAIMER = "仅收录公开正面讨论，未收录不代表负面";
@@ -81,7 +81,7 @@ function mentionsSchool(post, school) {
   if (!school) return true;
   const hay = (post.title || "") + " " + (post.plainExcerpt || "");
   const aliases = schoolAliases(school);
-  return aliases.some((a) => hay.includes(a));
+  return matchesSchoolAlias(hay, aliases);
 }
 
 /**

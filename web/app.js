@@ -150,14 +150,17 @@ async function openSchool(name) {
   $('#school-content').innerHTML = ''
 
   const preset = ((state.presets && state.presets.schools) || []).find((s) => s.name === name)
+  const presetCard = preset && preset.status === 'ready' ? convertPreset(preset) : null
   // 首屏零等待：若存在预置真实数据，先即时渲染，再异步尝试拉取 Worker 实时/缓存结果
-  if (preset && preset.status === 'ready') {
-    renderSchool(convertPreset(preset), { source: '预置数据' }, preset)
+  if (presetCard) {
+    renderSchool(presetCard, { source: '预置数据' }, preset)
   }
 
   const live = await tryApi('/school', { q: name })
   if (live && live.dimensions && Object.keys(live.dimensions).length) {
-    if (state.school === name && !state.hotTopic) renderSchool(live, live.meta, preset)
+    // 任一维度取「预置 + 实时去重」后的全集，条数不得少于预置；AI 归纳 claims 也取并集
+    const merged = presetCard ? mergeSchoolCards(presetCard, live) : live
+    if (state.school === name && !state.hotTopic) renderSchool(merged, live.meta, preset)
   } else if (!preset || preset.status !== 'ready') {
     $('#school-tips').textContent = '该校暂无预置真实数据，实时查询暂不可用。请稍后再试；本站不会编造内容。'
   }
@@ -261,7 +264,9 @@ function convertPreset(school) {
     const builtClaims = built && Array.isArray(built.claims)
       ? dedupeClaims(built.claims).filter((c) => c.text && (c.citations || []).length && c.citations.every((x) => x.url))
       : []
-    const mode = !sufficient ? 'insufficient' : ((built && built.mode) || 'fallback_rule')
+    const mode = (built && built.mode === 'llm')
+      ? 'llm'
+      : (!sufficient ? 'insufficient' : ((built && built.mode) || 'fallback_rule'))
     const notice = mode === 'llm'
       ? ''
       : (mode === 'insufficient' ? '样本少于 3 条，数据不足，不做归纳' : '以下为原文摘录，未经 AI 归纳')
@@ -275,7 +280,8 @@ function convertPreset(school) {
       insufficient: !sufficient,
       mode,
       notice,
-      claims: sufficient ? builtClaims : [],
+      // AI 归纳 claims 不因条数不足而清空：预置已离线校验通过，必须保留
+      claims: builtClaims,
       layers: {
         recent3m: makeLayer(layers.recent3m),
         within1y: makeLayer(layers.within1y),
@@ -293,6 +299,84 @@ function convertPreset(school) {
     dataMode: 'excerpt',
     relevance: { note: presetRelevanceNote(school.relevance) },
   }
+}
+
+/**
+ * 预置兜底合并：任一维度取「预置 + 实时去重」后的全集。
+ * 硬规则：实时结果不得让任何维度的帖子条数少于预置；AI 归纳 claims 同样取并集，不得丢失。
+ */
+function mergeSchoolCards(presetCard, liveCard) {
+  if (!presetCard || !presetCard.dimensions) return liveCard
+  if (!liveCard || !liveCard.dimensions) return presetCard
+  const out = {
+    ...liveCard,
+    school: liveCard.school || presetCard.school,
+    dimensions: {},
+  }
+  DIMENSIONS.forEach((d) => {
+    const p = presetCard.dimensions[d.key] || {}
+    const l = liveCard.dimensions[d.key] || {}
+    // 按规范化链接去重，预置在前，实时在后；保证预置帖全部保留
+    const posts = dedupePosts([
+      ...collectLayerPosts(p),
+      ...collectLayerPosts(l),
+    ])
+    const claims = dedupeClaims([
+      ...(Array.isArray(p.claims) ? p.claims : []),
+      ...(Array.isArray(l.claims) ? l.claims : []),
+    ])
+    const layer = (arr) => ({ count: arr.length, posts: arr })
+    const presetCount = Number(p.count || collectLayerPosts(p).length)
+    const sufficient = posts.length >= 3 || !!p.sufficient
+    out.dimensions[d.key] = {
+      ...l,
+      ...p,
+      ...(l.mode === 'llm' || p.mode === 'llm' ? { mode: 'llm' } : {}),
+      key: d.key,
+      label: d.label || l.label || p.label,
+      count: Math.max(posts.length, presetCount),
+      sufficient,
+      insufficient: !sufficient,
+      notice: (l.mode === 'llm' || p.mode === 'llm') ? '' : (l.notice || p.notice || ''),
+      claims,
+      layers: {
+        recent3m: layer(posts.filter((x) => inLayer(x, 'recent3m'))),
+        within1y: layer(posts.filter((x) => inLayer(x, 'within1y'))),
+        year: layer(posts.filter((x) => inLayer(x, 'within1y'))),
+        older: layer(posts.filter((x) => inLayer(x, 'older'))),
+      },
+      comments: [...(p.comments || []), ...(l.comments || [])].slice(0, 8),
+    }
+  })
+  out.relevance = liveCard.relevance || presetCard.relevance
+  return out
+}
+
+/** 汇总一个维度的三层帖子（兼容 year/within1y 两种命名） */
+function collectLayerPosts(dim) {
+  if (!dim || !dim.layers) return []
+  const seen = new Set()
+  const out = []
+  for (const key of ['recent3m', 'within1y', 'year', 'older']) {
+    const arr = (dim.layers[key] && dim.layers[key].posts) || []
+    arr.forEach((p) => {
+      const k = canonUrl(p && p.url) || (p && p.id)
+      if (!k || seen.has(k)) return
+      seen.add(k)
+      out.push(p)
+    })
+  }
+  return out
+}
+
+/** 帖子归属时间层（与 convertPreset / Worker 一致） */
+function inLayer(p, key) {
+  const t = Number(p && p.editTime || 0)
+  if (!t) return key === 'older'
+  const age = Date.now() / 1000 - t
+  if (key === 'recent3m') return age <= 90 * 86400
+  if (key === 'within1y') return age > 90 * 86400 && age <= 365 * 86400
+  return age > 365 * 86400
 }
 
 function postHtml(p) {
@@ -317,7 +401,7 @@ function postHtml(p) {
 
 function claimsHtml(dim) {
   const claims = dedupeClaims(Array.isArray(dim.claims) ? dim.claims : [])
-  if (dim.insufficient) {
+  if (dim.insufficient && !claims.length) {
     return '<div class="insufficient">公开讨论不足，暂无可靠归纳；请查看下方真实原文摘录。</div>'
   }
   const modeLabel = dim.mode === 'llm'

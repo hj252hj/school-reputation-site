@@ -95,7 +95,7 @@ export function schoolAliases(school) {
 export function mentionsSchool(post, aliases) {
   if (!Array.isArray(aliases) || aliases.length === 0) return true;
   const hay = String((post && post.title) || "") + " " + String((post && post.plainExcerpt) || "");
-  return aliases.some((a) => hay.includes(a));
+  return matchesSchoolAlias(hay, aliases);
 }
 
 /**
@@ -131,6 +131,36 @@ export function hasOtherSchool(text, aliases) {
   return findOtherSchools(text, aliases).length > 0;
 }
 
+/**
+ * 别名命中（子串安全版）：
+ *   - 全名用 includes 即可（全名互为子串的情况极罕见，且都是完整校名）；
+ *   - 简称/非全名别名必须排除「更长校名包含简称」的情况：
+ *     例如「河南科技」命中「河南科技学院」时不得算作「河南科技大学」，
+ *     「江西财经」命中「江西财经职业学院」时不得算作「江西财经大学」。
+ * 判定方式：命中位置向后看是否紧跟「大学/学院/学校/校区」等更长校名后缀；
+ *           向前看是否紧跟校名前缀（如「××河南科技大学」这种截取不常见，保守不处理）。
+ */
+export function aliasHits(text, alias) {
+  const hay = String(text || "");
+  const a = String(alias || "");
+  if (!a) return false;
+  let i = hay.indexOf(a);
+  if (i < 0) return false;
+  // 只检查是否处在更长校名内部（别名后面紧跟大学/学院等后缀）
+  const after = hay.slice(i + a.length);
+  if (/^(?:大学|学院|学校|校区|职业|师范|理工|科技|工业|交通|农业)/.test(after)) {
+    // 「河南科技」+「学院」= 河南科技学院，非目标校
+    return false;
+  }
+  return true;
+}
+
+/** 标题/正文是否以「完整校名或确认别名」命中目标校 */
+export function matchesSchoolAlias(text, aliases) {
+  const hay = String(text || "");
+  return (Array.isArray(aliases) ? aliases : []).some((a) => aliasHits(hay, a));
+}
+
 /** 判断是否多校盘点帖：标题里同时出现 >= 2 所其他学校 */
 export function isMultiSchoolRoundup(post, aliases) {
   return findOtherSchools(String((post && post.title) || ""), aliases).length >= 2;
@@ -152,7 +182,7 @@ export function extractSchoolSentences(text, aliases) {
   if (sentences.length === 0) return "";
   if (!Array.isArray(aliases) || aliases.length === 0) return sentences.join(" ");
   const kept = sentences.filter(
-    (s) => aliases.some((a) => s.includes(a)) && !hasOtherSchool(s, aliases)
+    (s) => matchesSchoolAlias(s, aliases) && !hasOtherSchool(s, aliases)
   );
   return kept.join(" ");
 }
@@ -185,8 +215,8 @@ export function filterBySchoolRelevance(posts, school, options = {}) {
   for (const p of list) {
     const title = String((p && p.title) || "");
     const body = String((p && p.plainExcerpt) || "");
-    const titleHas = aliases.some((a) => title.includes(a));
-    const bodyHas = aliases.some((a) => body.includes(a));
+    const titleHas = matchesSchoolAlias(title, aliases);
+    const bodyHas = matchesSchoolAlias(body, aliases);
 
     // 标题与正文都没提到所查学校：整帖剔除
     if (!titleHas && !bodyHas) {

@@ -56,6 +56,7 @@ export {
 export { canonicalUrl } from "./classifier.js";
 export { findOtherSchools, hasOtherSchool, splitSentences } from "./relevance.js";
 export { mentionsSchool, isMultiSchoolRoundup, extractSchoolSentences } from "./relevance.js";
+export { aliasHits, matchesSchoolAlias } from "./relevance.js";
 export * as text from "./text.js";
 
 /**

@@ -661,6 +661,31 @@ async function main() {
     assert.ok(calls.length < 30, '调用次数 ' + calls.length)
   })
 
+  console.log('\n=== 8. 预置兜底合并 + 相似校名子串守卫 ===')
+  const { aliasHits, matchesSchoolAlias, schoolAliases: sa } = await import('file://' + path.join(WORKER_SRC, 'core/index.js').replace(/\\/g, '/'))
+  check('相似校名不误收：简称命中更长校名时拒绝', () => {
+    const jx = sa('江西财经大学')
+    const hn = sa('河南科技大学')
+    assert.equal(matchesSchoolAlias('江西财经职业学院宿舍体验', jx), false)
+    assert.equal(matchesSchoolAlias('河南科技学院就业情况', hn), false)
+    assert.equal(matchesSchoolAlias('江西财经大学宿舍体验', jx), true)
+    assert.equal(matchesSchoolAlias('河南科技大学就业情况', hn), true)
+  })
+  check('全名精确匹配仍有效', () => {
+    assert.equal(aliasHits('北京大学宿舍', '北京大学'), true)
+    assert.equal(aliasHits('江西财经职业学院', '江西财经'), false)
+  })
+  await checkAsync('filterBySchoolRelevance 拒绝相似校名帖', async () => {
+    const { filterBySchoolRelevance: f } = await import('file://' + path.join(WORKER_SRC, 'core/index.js').replace(/\\/g, '/'))
+    const posts = [
+      { id: '1', title: '江西财经职业学院宿舍', plainExcerpt: '江西财经职业学院宿舍有空调' },
+      { id: '2', title: '江西财经大学宿舍', plainExcerpt: '江西财经大学宿舍有空调' },
+    ]
+    const r = f(posts, '江西财经大学')
+    assert.equal(r.kept.length, 1)
+    assert.equal(r.kept[0].id, '2')
+  })
+
   console.log('\n=== 汇总 ===')
   console.log('PASS ' + pass + ' / FAIL ' + fail)
   if (fail) process.exitCode = 1
