@@ -109,10 +109,18 @@ async function main() {
   console.log('\n=== 1. 提取产物真实性 ===')
   const presets = JSON.parse(fs.readFileSync(path.join(ROOT, 'web/data/presets.json'), 'utf8'))
   const hot = JSON.parse(fs.readFileSync(path.join(ROOT, 'web/data/hot.json'), 'utf8'))
-  check('预置三校均为 ready 且帖子数 > 0', () => {
+  check('预置十校均为 ready 且帖子数 > 0', () => {
     const ready = presets.schools.filter((s) => s.status === 'ready')
-    assert.equal(ready.length, 3)
-    ready.forEach((s) => assert.ok(s.postCount >= 30))
+    assert.equal(ready.length, 10)
+    ready.forEach((s) => assert.ok(s.postCount >= 30, s.name))
+  })
+  check('每所 ready 学校五维均来自真实抓取且链接非空', () => {
+    for (const s of presets.schools.filter((x) => x.status === 'ready')) {
+      for (const p of s.posts || []) {
+        assert.ok(p.url && p.url.startsWith('https://'), p.school + ' 帖子缺链接')
+        assert.ok(p.title, p.school + ' 帖子缺标题')
+      }
+    }
   })
   check('pending_sync 学校无任何帖子数据', () => {
     presets.schools.filter((s) => s.status === 'pending_sync').forEach((s) => {

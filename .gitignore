@@ -5,6 +5,11 @@ dist/
 *.sqlite3-journal
 .DS_Store
 
+# 预置数据备份与临时文件（由 scripts/fetch_more_presets.py 生成）
+web/data/*.bak
+web/data/*.tmp
+.wrangler/
+
 # 密钥与本地环境（绝不入库）
 .env
 .env.*

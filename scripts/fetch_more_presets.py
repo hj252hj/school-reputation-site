@@ -1,19 +1,22 @@
 # -*- coding: utf-8 -*-
-"""可选：为 pending_sync 学校真采预置数据（用户显式运行 + 配置密钥时才联网）。
+"""为 10 所预置学校真采五维预置数据，生成前端可直接读取的静态缓存 JSON。
 
 硬规矩：
-  * 默认零联网；只有用户显式执行本脚本且环境变量 ZHIHU_API_KEY 非空时才请求；
+  * 只有配置了 ZHIHU_API_KEY（环境变量或项目根 .env）时才联网；
   * 直接调用知乎开放平台真实 HTTP 接口（Bearer + 秒级 X-Request-Timestamp）；
-  * Count=10 上限、不翻页；仅网络错误/超时/5xx 重试 ≤2 次；
+  * Count=10 上限、不翻页、无循环调用；仅网络错误/超时/5xx 重试 ≤2 次；
     401/403/429/配额耗尽 0 重试；24h SQLite 缓存；全局硬上限 MAX_CALLS；
-  * 绝不编造帖子或链接；失败条目保持 pending_sync；
-  * 密钥只从环境变量读取，绝不写入缓存/代码/日志。
+  * 绝不编造帖子或链接；抓不到数据的学校保持 pending_sync；
+  * 密钥只从环境变量/.env 读取，绝不写入缓存/代码/日志；
+  * 先写临时文件、成功后再覆盖 presets.json，并保留 .bak 备份。
 
 用法：
-  ZHIHU_API_KEY=<你的密钥> python scripts/fetch_more_presets.py
+  python scripts/fetch_more_presets.py            # 读 .env
+  ZHIHU_API_KEY=<密钥> python scripts/fetch_more_presets.py
 """
 import json
 import os
+import shutil
 import sqlite3
 import sys
 import time
@@ -28,15 +31,44 @@ PRESETS = os.path.join(ROOT, "web", "data", "presets.json")
 CACHE_DB = os.path.join(ROOT, ".fetch_cache.sqlite3")  # .gitignore 已忽略
 
 API = "https://developer.zhihu.com/api/v1/content/zhihu_search"
-TOPICS = [("宿舍", "dorm"), ("食堂", "canteen"), ("就业", "career")]
+# 与 Worker / 前端完全一致的五维主题词
+TOPICS = [
+    ("宿舍", "dorm"),
+    ("食堂", "canteen"),
+    ("就业", "career"),
+    ("学习氛围", "study"),
+    ("城市生活", "city"),
+]
 CACHE_TTL = 24 * 3600
-MAX_CALLS = 7 * 3      # 7 校 × 3 关键词的硬上限；无翻页
+MAX_CALLS = 10 * len(TOPICS)   # 10 校 × 5 关键词 = 50 次硬上限；无翻页
 MAX_RETRIES = 2
 CALLS = {"network": 0, "cache": 0, "blocked": 0}
+CACHE = None
+
+
+def load_dotenv(path):
+    """只读取键名含 ZHIHU_ 的配置，绝不打印值。"""
+    out = {}
+    if not os.path.isfile(path):
+        return out
+    with open(path, "r", encoding="utf-8") as f:
+        for raw in f:
+            line = raw.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            k, v = line.split("=", 1)
+            k = k.strip()
+            v = v.strip().strip('"').strip("'")
+            if k.startswith("ZHIHU_"):
+                out[k] = v
+    return out
 
 
 def secret():
-    return os.environ.get("ZHIHU_API_KEY", "").strip()
+    token = os.environ.get("ZHIHU_API_KEY", "").strip()
+    if token:
+        return token
+    return load_dotenv(os.path.join(ROOT, ".env")).get("ZHIHU_API_KEY", "").strip()
 
 
 def db():
@@ -142,6 +174,15 @@ def normalize(item, school, dim, query):
     }
 
 
+def sort_posts(posts):
+    # VoteUpCount 主排序、CommentCount 次排序；0 赞冷门帖全量保留
+    return sorted(
+        posts,
+        key=lambda p: (p["voteUpCount"], p["commentCount"], p["editTime"]),
+        reverse=True,
+    )
+
+
 def main():
     global CACHE
     if not secret():
@@ -150,48 +191,76 @@ def main():
     with open(PRESETS, "r", encoding="utf-8") as f:
         doc = json.load(f)
     CACHE = db()
-    changed = 0
+    report = []
     try:
         for school in doc["schools"]:
-            if school.get("status") != "pending_sync":
-                continue
+            name = school["name"]
+            dims = {}
             all_posts = []
+            seen = set()
             for topic_cn, dim in TOPICS:
-                query = "%s %s" % (school["name"], topic_cn)
-                key = "%s|%s|%s" % (school["name"], dim, query)
+                query = "%s %s" % (name, topic_cn)
+                key = "%s|%s|%s" % (name, dim, query)
                 payload, _ = request(query, key)
                 if not payload:
                     continue
                 items = (payload.get("Data") or {}).get("Items") or []
                 posts = [
-                    normalize(it, school["name"], dim, query)
+                    normalize(it, name, dim, query)
                     for it in items
                     if isinstance(it, dict) and it.get("Url")
                 ]
-                posts.sort(key=lambda p: (p["voteUpCount"], p["commentCount"]), reverse=True)
-                school.setdefault("dimensions", {})[dim] = {
-                    "label": topic_cn, "postCount": len(posts), "posts": posts
-                }
-                all_posts.extend(posts)
+                # 同一学校内按 URL 去重，保留首次命中的维度归属
+                kept = []
+                for p in posts:
+                    if p["url"] in seen:
+                        continue
+                    seen.add(p["url"])
+                    kept.append(p)
+                kept = sort_posts(kept)
+                dims[dim] = {"label": topic_cn, "postCount": len(kept), "posts": kept}
+                all_posts.extend(kept)
             if all_posts:
                 school["status"] = "ready"
                 school["source"] = "real_api_fetch"
-                school["posts"] = sorted(
-                    all_posts, key=lambda p: (p["voteUpCount"], p["commentCount"]), reverse=True
-                )
+                school["dimensions"] = dims
+                school["posts"] = sort_posts(all_posts)
                 school["postCount"] = len(all_posts)
-                changed += 1
-                print("  %s：真采 %d 条。" % (school["name"], len(all_posts)))
+                report.append({
+                    "school": name,
+                    "status": "ready",
+                    "total": len(all_posts),
+                    "byDimension": {k: v["postCount"] for k, v in dims.items()},
+                })
+                print("  %s：真采 %d 条 %s" % (
+                    name, len(all_posts),
+                    json.dumps({k: v["postCount"] for k, v in dims.items()}, ensure_ascii=False),
+                ))
             else:
-                print("  %s：无可用真实数据，保持 pending_sync。" % school["name"])
+                school["status"] = "pending_sync"
+                school["source"] = "none"
+                school["dimensions"] = {}
+                school["posts"] = []
+                school["postCount"] = 0
+                report.append({"school": name, "status": "pending_sync", "total": 0, "byDimension": {}})
+                print("  %s：无可用真实数据，保持 pending_sync。" % name)
     finally:
         CACHE.close()
-    if changed:
-        doc["generatedAt"] = datetime.now().astimezone().isoformat(timespec="seconds")
-        with open(PRESETS, "w", encoding="utf-8", newline="\n") as f:
-            json.dump(doc, f, ensure_ascii=False, indent=2)
-            f.write("\n")
+
+    doc["generatedAt"] = datetime.now().astimezone().isoformat(timespec="seconds")
+    doc["source"] = "知乎开放平台 zhihu_search 实时真采（Count=10，不翻页）"
+    doc["notice"] = "本文件只含真实抓取的帖子；抓取失败的学校无任何预置内容。"
+    doc["dimensionLabels"] = {dim: label for label, dim in TOPICS}
+
+    tmp = PRESETS + ".tmp"
+    with open(tmp, "w", encoding="utf-8", newline="\n") as f:
+        json.dump(doc, f, ensure_ascii=False, indent=2)
+        f.write("\n")
+    shutil.copyfile(PRESETS, PRESETS + ".bak")
+    os.replace(tmp, PRESETS)
+
     print("调用计数：%s" % json.dumps(CALLS, ensure_ascii=False))
+    print("REPORT_JSON " + json.dumps(report, ensure_ascii=False))
     return 0
 
 
