@@ -96,7 +96,14 @@
    - `/api/compare`：5/5 维度可比，`verdict: null`，复用单校缓存。
    - `/api/hot`：20 条实时热榜。
    - 前端 `APP_CONFIG.API_BASE` 已指向 Worker 公网地址并发布到 Pages。
-4. **已知局限（如实记录）**
+4. **重跑部署后的线上实测（预置外学校）**
+   - 重跑 `wrangler deploy`（Version ID `7d3c2ab1-332d-428e-995d-1c1fe5b91496`），`wrangler secret list` 确认 `ZHIHU_API_KEY`、`DEEPSEEK_API_KEY` 均已注入且在新版本生效（`/api/status` 返回两个 `*Configured: true`、`mockMode: false`）。
+   - **预置外学校实测**（`同济大学`，不在 10 所预置名单内）：`/api/school` 返回 HTTP 200、耗时 15.7 秒、`totalPosts: 49`、`source: 实时查询`；5/5 维度全部 `sufficient: true` 且 `mode: llm`，共产出 **39 条结论，39 条全部带真实知乎原文链接（回链率 100%）**。
+   - 重复查询同一学校：耗时降至 1.17 秒，返回 `24小时缓存`（`cached: true`），零额外上游调用。
+   - 两校对比（`同济大学` vs 示例双一流高校）：5/5 维度可比，`verdict: null`。
+   - 导师卡（占位姓名）：`count: 0`、`scoring: false`——查无正面公开帖时如实返回 0 条，不编造、不打分。
+   - 热榜：20 条实时数据；`OPTIONS` 跨域预检返回 204 且 `Access-Control-Allow-Origin` 锁定为 Pages 域名。
+5. **已知局限（如实记录）**
    - Worker 的每日调用计数保存在**单个实例内存**中，Cloudflare 边缘会把请求调度到不同实例且冷启动会归零，因此公网 `/api/status` 的计数可能显示为 0 或低于真实值。该计数定位是**防循环调用的保守护栏**，真正的额度兜底由知乎开放平台自身限额与 24 小时缓存承担。若后续需要精确用量统计，应改为 KV/D1 持久化计数。
    - 公网侧 DeepSeek token 消耗无法在 Worker 外部精确统计；按本地联调同等规模（两校 × 5 维 = 10 次调用）估算，公网两校验收一次约 ¥0.13。
 
