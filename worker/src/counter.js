@@ -1,10 +1,14 @@
 import { beijingDay } from './utils.js'
 
-// 当日调用计数：北京时间 UTC+8 日界，跨日自动清零；保守硬限额。
+// 当日调用计数：北京时间 UTC+8 日界，跨日自动清零。
+// 上限按知乎开放平台控制台实测额度（搜索 5000/天、热榜 100/天）留余量下调，
+// 不设循环调用；DeepSeek 归纳按成本闸门单独限制。
+// 说明：计数保存在单个 Worker 实例内存中，属于保守的本地护栏（实例冷启动会归零），
+// 真正的额度兜底仍由知乎开放平台与 24 小时缓存承担。
 export const LIMITS = {
-  zhihuSearch: 200, // 知乎搜索/天
-  hotList: 20, // 热榜/天
-  deepseek: 60, // DeepSeek 归纳/天
+  zhihuSearch: 4000, // 知乎搜索/天（控制台 5000，留 1000 余量）
+  hotList: 80, // 热榜/天（控制台 100，留 20 余量）
+  deepseek: 60, // DeepSeek 归纳/天（成本闸门，48 小时总花费控制在几元内）
 }
 
 export function createCounter() {

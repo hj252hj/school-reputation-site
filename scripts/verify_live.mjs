@@ -81,7 +81,7 @@ const worker = createWorker({
 })
 
 async function getJson(pathname) {
-  const res = await worker.fetch(new Request('[https://local.verify](https://local.verify)' + pathname))
+  const res = await worker.fetch(new Request('https://local.verify' + pathname))
   const body = await res.json()
   return { status: res.status, body }
 }
