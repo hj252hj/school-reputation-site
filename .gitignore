@@ -16,3 +16,9 @@ web/data/*.tmp
 !.env.example
 .dev.vars
 .dev.vars.*
+
+# 发布素材生成脚本运行产物
+assets/_build/
+assets/_site_raw.png
+assets/*.bak
+assets/*.tmp
