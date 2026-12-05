@@ -6,7 +6,8 @@ compatibility_date = "2026-12-01"
 # 本文件只放非敏感配置，绝不写入任何凭证值。
 
 [vars]
-ALLOWED_ORIGIN = "*"
+# 锁定为 GitHub Pages 正式域名；本地联调脚本与冒烟测试通过 env 直接传入，不受影响。
+ALLOWED_ORIGIN = "https://hj252hj.github.io"
 
 [observability]
 enabled = true

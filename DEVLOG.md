@@ -87,11 +87,18 @@
    - 预置数据改为**临时文件写入 + 原子替换 + `.bak` 备份**，并新增按 URL 去重（保留首次维度归属）与 0 赞冷门帖全量保留。
 2. **公网部署进度**
    - **GitHub Pages**：已上线 `https://hj252hj.github.io/school-reputation-site/`（`gh-pages` 分支承载 `web/`，实测首页与 `data/presets.json` 均返回 HTTP 200）。
-   - **Cloudflare Worker**：`wrangler login` 登录成功（账号 `hj134235111@gmail.com`），**未触发绑卡或任何付费要求**；但首次 `wrangler deploy` 被 Cloudflare 拦下——需先在邮箱完成账号邮箱验证（错误码 10034），且尚未注册 `workers.dev` 子域。两者均非付费要求，待用户完成邮箱验证后即可部署。
+   - **Cloudflare Worker**：`wrangler login` 登录成功（账号 `hj134235111@gmail.com`），**未触发绑卡或任何付费要求**；首次 `wrangler deploy` 被邮箱验证拦下（错误码 10034），用户完成邮箱验证并注册 `workers.dev` 子域后重新部署成功。
+   - **Worker 地址**：`https://school-reputation-worker.school-reputation-site.workers.dev`；`ALLOWED_ORIGIN` 锁定为 `https://hj252hj.github.io`；`ZHIHU_API_KEY` 与 `DEEPSEEK_API_KEY` 经管道注入 Worker Secret（不进仓库、不回显、不进命令行）。
+3. **公网全流程验收（真实调用，Origin 为 Pages 域名）**
+   - `/api/status`：`upstreamConfigured: true`、`deepseekConfigured: true`、`mockMode: false`，CORS 头正确回显锁定域名，响应不含任何密钥或片段。
+   - `/api/school`：两所示例高校分别返回 47 / 42 条真实讨论，5/5 维度全部 `llm` 模式，**全部结论 `allCited: true`**；第二次重复查询返回 `24小时缓存`（`cached: true`），零额外上游调用。
+   - `/api/mentor`：3 条正面公开讨论，`scoring: false`，固定标注「口碑推荐，非全面评价」。
+   - `/api/compare`：5/5 维度可比，`verdict: null`，复用单校缓存。
+   - `/api/hot`：20 条实时热榜。
+   - 前端 `APP_CONFIG.API_BASE` 已指向 Worker 公网地址并发布到 Pages。
 
 ---
 
 ## 待完成项（下一步）
-1. 用户完成 Cloudflare 账号邮箱验证后，重新执行 `wrangler deploy` 并通过 `wrangler secret put` 注入 `ZHIHU_API_KEY` / `DEEPSEEK_API_KEY`（密钥不进仓库），再把 Worker 域名写入前端 `APP_CONFIG.API_BASE`。
-2. 将 10 校 470 条真实预置数据推送到 `gh-pages` 分支刷新公网静态站。
-3. 录制脱敏演示视频并完成 2026年12月07日 10:00 前的最终提报核对。
+1. 录制脱敏演示视频并完成 2026年12月07日 10:00 前的最终提报核对。
+2. 可选优化：为 Worker 增加持久化计数（KV/D1）以替代单实例内存计数。
