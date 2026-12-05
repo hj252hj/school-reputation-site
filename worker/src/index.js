@@ -17,7 +17,7 @@ import {
 import { schoolAliases } from './core/index.js'
 
 // 缓存版本号：口碑卡生成规则变更（摘录锚定/维度闸门等）时递增，使旧规则下的 24h 缓存立即失效
-const CACHE_VER = 'v4:'
+const CACHE_VER = 'v5:'
 
 function corsHeaders(env) {
   return {

@@ -685,6 +685,26 @@ async function main() {
     assert.equal(r.kept.length, 1)
     assert.equal(r.kept[0].id, '2')
   })
+  await checkAsync('线上三类漏网帖：职业学院/学院报/独立学院全部剔除', async () => {
+    const { filterBySchoolRelevance: f } = await import('file://' + path.join(WORKER_SRC, 'core/index.js').replace(/\\/g, '/'))
+    const posts = [
+      { id: 'a', title: '下沉寝室一线，倾听学生心声-江西财经职业学院', plainExcerpt: '江西财经职业学院寝室' },
+      { id: 'b', title: '舌尖上的校园-《河南科技学院报》', plainExcerpt: '河南科技学院报美食' },
+      { id: 'c', title: '关于规范河南科技学院校园招聘的通知', plainExcerpt: '河南科技学院招聘通知' },
+      { id: 'd', title: '江西财经大学现代经济管理学院宿舍条件', plainExcerpt: '江西财经大学现代经济管理学院宿舍' },
+      { id: 'e', title: '江西财经大学宿舍很好', plainExcerpt: '江西财经大学宿舍四人间' },
+      { id: 'f', title: '河南科技大学食堂不错', plainExcerpt: '河南科技大学食堂便宜' },
+    ]
+    const jx = f(posts, '江西财经大学')
+    const hn = f(posts, '河南科技大学')
+    assert.deepEqual(jx.kept.map((p) => p.id), ['e'], '江西只应保留本校帖')
+    assert.deepEqual(hn.kept.map((p) => p.id), ['f'], '河南只应保留本校帖')
+  })
+  check('独立学院口径：搜本校时不收录「本校名+独立学院名」帖', () => {
+    assert.equal(matchesSchoolAlias('江西财经大学现代经济管理学院宿舍', sa('江西财经大学')), false)
+    // 显式搜索独立学院本身时仍可作为目标校
+    assert.equal(matchesSchoolAlias('江西财经大学现代经济管理学院宿舍', sa('江西财经大学现代经济管理学院')), true)
+  })
 
   console.log('\n=== 汇总 ===')
   console.log('PASS ' + pass + ' / FAIL ' + fail)

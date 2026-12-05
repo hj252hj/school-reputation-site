@@ -144,15 +144,42 @@ export function aliasHits(text, alias) {
   const hay = String(text || "");
   const a = String(alias || "");
   if (!a) return false;
-  let i = hay.indexOf(a);
-  if (i < 0) return false;
-  // 只检查是否处在更长校名内部（别名后面紧跟大学/学院等后缀）
-  const after = hay.slice(i + a.length);
-  if (/^(?:大学|学院|学校|校区|职业|师范|理工|科技|工业|交通|农业)/.test(after)) {
-    // 「河南科技」+「学院」= 河南科技学院，非目标校
-    return false;
+  // 遍历所有出现位置：只要有一处是「完整校名/确认别名」且不构成更长校名，就算命中。
+  let from = 0;
+  for (;;) {
+    const i = hay.indexOf(a, from);
+    if (i < 0) return false;
+    const after = hay.slice(i + a.length);
+    // 独立学院/校内院系不算本校：「江西财经大学现代经济管理学院」不是「江西财经大学」本身。
+    // 仅当目标别名自身就是完整校名（以大学/学院结尾）时，才排除后面继续跟机构名的情况。
+    const isFullName = /大学|学院$/.test(a);
+    // 派生的截断全名（如「江西财经大」）也算完整校名前缀：后面跟「学」= 完整校名，需继续检查机构后缀。
+    const isFullPrefix = isFullName || /(?:大学|学院)$/.test(a + '学') || /(?:大学|学院)$/.test(a + '院');
+    if (isFullPrefix && /^(?:[一-龥]{0,10})?(?:学院|校区|分校|独立学院)/.test(after)) {
+      from = i + a.length;
+      continue;
+    }
+    if (isFullPrefix && /^学/.test(after)) {
+      // 「江西财经大」+「学」= 江西财经大学，继续用完整校名判断后续机构名
+      const afterFull = after.slice(1);
+      if (/^(?:[一-龥]{0,10})?(?:学院|校区|分校|独立学院)/.test(afterFull)) {
+        from = i + a.length;
+        continue;
+      }
+    }
+    // 简称/非全名别名：后面紧跟大学/学院等更长校名后缀则不算命中。
+    if (!isFullPrefix && /^(?:大学|学院|学校|校区|职业|师范|理工|科技|工业|交通|农业|经济|管理|现代)/.test(after)) {
+      from = i + a.length;
+      continue;
+    }
+    // 前面若紧邻校名前缀（如「江西财经职业技术学院」里的「江西财经」），也不算。
+    const before = hay.slice(Math.max(0, i - 6), i);
+    if (!isFullName && /(?:职业|师范|理工|科技|工业|交通|农业|经济|管理)$/.test(before)) {
+      from = i + a.length;
+      continue;
+    }
+    return true;
   }
-  return true;
 }
 
 /** 标题/正文是否以「完整校名或确认别名」命中目标校 */
