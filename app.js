@@ -10,12 +10,17 @@ const DIMENSIONS = [
   { key: 'city', label: '城市生活', keywords: ['城市', '交通', '地铁', '公交', '周边', '逛街', '商场', '生活成本', '气候', '外卖', '娱乐', '位置'] },
 ]
 
+// 条数口径说明：同一帖可多维度命中，各维条数之和可能大于去重总帖数
+const COUNT_NOTE_SCHOOL = '口径说明：同一帖可同时计入多个维度，各维条数之和可能大于去重后的总帖数；各维内已按原文链接去重。'
+const COUNT_NOTE_COMPARE = '对比页按维度分别统计，与预置卡首页显示的「去重后总帖数」口径不同，数字会有差异；两侧均按最后编辑时间分层，只并排陈列不评判优劣。'
+
 const state = {
   presets: null,
   hot: null,
   school: '',
   dimension: 'dorm',
   apiOnline: null,
+  hotTopic: '',
 }
 
 const $ = (sel) => document.querySelector(sel)
@@ -78,7 +83,7 @@ function renderHome() {
       '<span class="badge ' + (ready ? 'ready' : 'pending') + '">' +
       (ready ? '预置数据 · 真实讨论' : '未同步 · 待实时查询') + '</span>' +
       '<h4>' + esc(s.name) + '</h4>' +
-      '<p>' + (ready ? '已收录 ' + s.postCount + ' 条真实公开讨论，点击直出' : '暂无预置真实数据，点击后可尝试实时查询') + '</p>' +
+      '<p>' + (ready ? '已收录 ' + s.postCount + ' 条（去重后）真实公开讨论，点击直出' : '暂无预置真实数据，点击后可尝试实时查询') + '</p>' +
       '</div>'
   }).join('')
   $$('#school-cards .card').forEach((card) => {
@@ -86,15 +91,17 @@ function renderHome() {
   })
 
   const hot = (state.hot && state.hot.items) || []
-  $('#hot-list').innerHTML = hot.slice(0, 12).map((it) => {
-    const href = safeUrl(it.url)
-    return '<div class="card hot-card">' +
-      (href
-        ? '<a href="' + esc(href) + '" target="_blank" rel="noopener noreferrer">' + esc(it.title) + ' ↗</a>'
-        : '<span>' + esc(it.title) + '</span>') +
-      '<p>' + esc(stripTags(it.summary || '点击查看知乎原文')) + '</p>' +
+  // 热榜标题点击 = 站内检索相关讨论（不再直接跳外站），与提示文案完全一致
+  $('#hot-list').innerHTML = hot.slice(0, 12).map((it, idx) => {
+    const title = stripTags(it.title || '')
+    return '<div class="card hot-card" data-term="' + esc(title) + '" data-idx="' + idx + '">' +
+      '<button type="button" class="hot-search">' + esc(title) + ' 🔍 站内检索</button>' +
+      '<p>' + esc(stripTags(it.summary || '点击标题在站内检索相关讨论')) + '</p>' +
       '</div>'
   }).join('') || '<p class="hint">暂无预置热榜快照。</p>'
+  $$('#hot-list .hot-card').forEach((card) => {
+    card.addEventListener('click', () => openHotTopic(card.dataset.term))
+  })
 }
 
 function showView(name) {
@@ -103,9 +110,39 @@ function showView(name) {
   window.scrollTo(0, 0)
 }
 
+/* ------------------------------------------------ 热榜议题站内检索 */
+
+async function openHotTopic(term) {
+  const q = String(term || '').trim()
+  if (!q) return
+  state.hotTopic = q
+  state.school = q
+  state.dimension = 'dorm'
+  showView('school')
+  $('#school-title').textContent = '站内检索：' + q
+  $('#school-meta').innerHTML = '<span class="badge">站内检索</span>'
+  $('#school-tips').textContent = '正在检索与「' + q + '」相关的公开讨论…'
+  $('#tabs').innerHTML = ''
+  $('#school-content').innerHTML = '<div class="insufficient">正在检索…</div>'
+
+  const res = await tryApi('/search', { query: q })
+  const items = (res && res.items) || []
+  $('#school-tips').innerHTML = sourceBadge(res && res.meta) +
+    ' <span class="hint">检索词：「' + esc(q) + '」；以下为该议题的公开讨论，点击「查看原文」阅读完整内容。</span>'
+  if (!items.length) {
+    $('#school-content').innerHTML = '<div class="insufficient">暂未检索到与该议题相关的真实公开讨论；本站不会编造内容。</div>'
+    return
+  }
+  $('#school-content').innerHTML = '<div class="dim-card"><h3>与「' + esc(q) + '」相关的公开讨论（' + items.length + ' 条）</h3>' +
+    items.map(postHtml).join('') + '</div>'
+}
+
+/* ------------------------------------------------ 学校口碑卡 */
+
 async function openSchool(name) {
   state.school = name
   state.dimension = 'dorm'
+  state.hotTopic = ''
   showView('school')
   $('#school-title').textContent = name
   $('#school-meta').innerHTML = ''
@@ -120,7 +157,7 @@ async function openSchool(name) {
 
   const live = await tryApi('/school', { q: name })
   if (live && live.dimensions && Object.keys(live.dimensions).length) {
-    if (state.school === name) renderSchool(live, live.meta, preset)
+    if (state.school === name && !state.hotTopic) renderSchool(live, live.meta, preset)
   } else if (!preset || preset.status !== 'ready') {
     $('#school-tips').textContent = '该校暂无预置真实数据，实时查询暂不可用。请稍后再试；本站不会编造内容。'
   }
@@ -134,14 +171,50 @@ function firstCleanSentence(text, maxLen) {
   return chosen.length > maxLen ? chosen.slice(0, maxLen) + '…' : chosen
 }
 
+/** 学校别名（前端简化版，与 Worker relevance.js 口径一致） */
+function schoolAliases(name) {
+  const n = String(name || '').trim()
+  if (!n) return []
+  const out = new Set([n])
+  const extra = {
+    清华大学: ['清华'], 北京大学: ['北大'], 浙江大学: ['浙大'], 复旦大学: ['复旦'],
+    南京大学: ['南大'], 上海交通大学: ['上交', '上海交大'], 武汉大学: ['武大'],
+    华中科技大学: ['华科', '华中科大'], 同济大学: ['同济'],
+    安徽师范大学: ['安师大'], 芜湖职业技术学院: ['芜职'],
+  }
+  for (const a of extra[n] || []) out.add(a)
+  const m = n.match(/^(.{2,6}?)(大学|学院)$/)
+  if (m) out.add(m[1])
+  return Array.from(out).filter((a) => a === n || a.length >= 3)
+}
+
+/** 只保留含目标学校的正文句子（多校盘点帖防串扰） */
+function clipToSchool(body, aliases) {
+  const text = String(body || '').replace(/\s+/g, ' ').trim()
+  if (!text || !aliases.length) return text
+  const sentences = text.split(/(?<=[。！？!?；;])/).map((s) => s.trim()).filter(Boolean)
+  const kept = sentences.filter((s) => aliases.some((a) => s.includes(a)))
+  return kept.join('')
+}
+
 function convertPreset(school) {
   const allPosts = []
   const seen = new Set()
+  const aliases = schoolAliases(school.name)
   const sourceList = Array.isArray(school.posts) ? school.posts : []
   sourceList.forEach((p) => {
     const key = p.id || p.url
     if (key && seen.has(key)) return
     if (key) seen.add(key)
+    // 跨校串扰：无关帖整条剔除；多校盘点帖只保留与所查学校相关的段落
+    const hay = stripTags(p.title) + ' ' + stripTags(p.excerpt)
+    if (aliases.length && !aliases.some((a) => hay.includes(a))) return
+    if (aliases.length && !aliases.some((a) => stripTags(p.title).includes(a))) {
+      const clipped = clipToSchool(stripTags(p.excerpt), aliases)
+      if (!clipped) return
+      allPosts.push({ ...p, excerpt: clipped })
+      return
+    }
     allPosts.push(p)
   })
 
@@ -167,20 +240,34 @@ function convertPreset(school) {
       else layers.older.push(p)
     })
     const sufficient = matched.length >= 3
-    const claims = sufficient
-      ? matched.slice(0, 3).map((p) => ({
-          text: firstCleanSentence(p.excerpt || p.title, 90),
-          citations: [{
-            id: p.id,
-            title: stripTags(p.title),
-            url: p.url,
-            author: p.author || '知乎用户',
-            editTime: p.editTime || 0,
-            voteUp: Number(p.voteUpCount || p.voteUp || 0),
-            commentCount: Number(p.commentCount || 0),
-          }],
-        })).filter((c) => c.text && c.citations[0].url)
-      : []
+
+    // 优先使用离线生成并通过四道回链校验的逐维 AI 归纳结论（静态内置）
+    const builtIn = school.aiSummaries && school.aiSummaries[d.key]
+    const builtInClaims = builtIn && Array.isArray(builtIn.claims) ? builtIn.claims : []
+    const useBuiltIn = sufficient && builtInClaims.length > 0
+    const claims = useBuiltIn
+      ? builtInClaims.map((c) => ({
+          text: c.text,
+          citations: (c.citations || []).map((x) => ({
+            id: x.id, title: x.title, url: x.url, author: x.author || '知乎用户',
+            editTime: x.editTime || 0, voteUp: x.voteUp || 0, commentCount: x.commentCount || 0,
+          })),
+        })).filter((c) => c.text && c.citations.length && c.citations.every((x) => x.url))
+      : sufficient
+        ? matched.slice(0, 3).map((p) => ({
+            text: firstCleanSentence(p.excerpt || p.title, 90),
+            citations: [{
+              id: p.id,
+              title: stripTags(p.title),
+              url: p.url,
+              author: p.author || '知乎用户',
+              editTime: p.editTime || 0,
+              voteUp: Number(p.voteUpCount || p.voteUp || 0),
+              commentCount: Number(p.commentCount || 0),
+            }],
+          })).filter((c) => c.text && c.citations[0].url)
+        : []
+
     const makeLayer = (arr) => ({ count: arr.length, posts: arr })
     dims[d.key] = {
       key: d.key,
@@ -188,8 +275,10 @@ function convertPreset(school) {
       count: matched.length,
       sufficient,
       insufficient: !sufficient,
-      mode: sufficient ? 'fallback_rule' : 'insufficient',
-      notice: sufficient ? '以下为原文摘录，未经 AI 归纳' : '样本少于 3 条，数据不足，不做归纳',
+      mode: useBuiltIn ? 'llm' : (sufficient ? 'fallback_rule' : 'insufficient'),
+      notice: useBuiltIn
+        ? ''
+        : (sufficient ? '以下为原文摘录，未经 AI 归纳' : '样本少于 3 条，数据不足，不做归纳'),
       claims,
       layers: {
         recent3m: makeLayer(layers.recent3m),
@@ -232,9 +321,17 @@ function claimsHtml(dim) {
     return '<div class="summary-box">' + esc(modeLabel) + '</div>'
   }
   return '<div class="summary-box">' +
-    '<div class="summary-head">' + esc(modeLabel) + '</div>' +
+    '<div class="summary-head">' + esc(modeLabel) + ' · 当前「' + esc(dim.label || '') + '」维度</div>' +
     claims.map((c) => {
-      const cits = Array.isArray(c.citations) ? c.citations : []
+      const rawCits = Array.isArray(c.citations) ? c.citations : []
+      // 按 url 去重，避免同一来源被重复渲染
+      const seen = new Set()
+      const cits = rawCits.filter((cit) => {
+        const k = cit.url || cit.id || ''
+        if (!k || seen.has(k)) return false
+        seen.add(k)
+        return true
+      })
       const citHtml = cits.map((cit) => {
         const href = safeUrl(cit.url)
         return '<span class="cit-item">' +
@@ -261,14 +358,16 @@ function renderSchool(data, meta, preset) {
   $('#school-meta').innerHTML = sourceBadge(meta) +
     (meta && meta.degraded === 'quota' ? '<span class="badge cache">今日额度已用尽，展示缓存</span>' : '') +
     '<span class="badge ' + (preset && preset.status === 'ready' ? 'ready' : 'pending') + '">' +
-    (preset && preset.status === 'ready' ? '含预置兜底' : '实时扩展') + '</span>'
+    (preset && preset.status === 'ready' ? '含预置兜底' : '实时扩展') + '</span>' +
+    (data && data.relevance && data.relevance.note
+      ? '<span class="badge cache">已过滤跨校串扰</span>' : '')
 
   $('#tabs').innerHTML = DIMENSIONS.map((d) => {
     const dimObj = data.dimensions && data.dimensions[d.key]
     const cnt = dimObj ? dimObj.count : 0
     return '<button class="tab ' + (d.key === state.dimension ? 'active' : '') + '" data-dim="' + d.key + '">' +
       d.label + '（' + cnt + '）</button>'
-  }).join('')
+  }).join('') + '<div class="count-note">' + esc(COUNT_NOTE_SCHOOL) + '</div>'
   $$('#tabs .tab').forEach((btn) => btn.addEventListener('click', () => {
     state.dimension = btn.dataset.dim
     renderSchool(data, meta, preset)
@@ -293,9 +392,12 @@ function renderSchool(data, meta, preset) {
       dim.comments.map((c) => c.items.map((i) => '<div>· ' + esc(stripTags(i.content || i)) + '</div>').join('')).join('') +
       '</div>'
     : ''
+  const relevance = data && data.relevance && data.relevance.note
+    ? '<div class="relevance-note">' + esc(data.relevance.note) + '</div>' : ''
 
   $('#school-content').innerHTML =
     '<div class="dim-card"><h3>' + esc(dim.label) + '</h3>' +
+    relevance +
     claimsHtml(dim) +
     layerBox(['recent3m'], '近3月') +
     layerBox(['within1y', 'year'], '近一年') +
@@ -303,20 +405,36 @@ function renderSchool(data, meta, preset) {
     comments + '</div>'
 }
 
+/* ------------------------------------------------ 导师参考 */
+
+function syncMentorInputs(school, mentor) {
+  if ($('#mentor-school-input')) $('#mentor-school-input').value = school
+  if ($('#mentor-input')) $('#mentor-input').value = mentor
+  if ($('#mentor-school-input2')) $('#mentor-school-input2').value = school
+  if ($('#mentor-input2')) $('#mentor-input2').value = mentor
+}
+
 async function openMentor(school, mentor) {
+  syncMentorInputs(school, mentor)
   showView('mentor')
+  $('#mentor-crumb').textContent = '导师参考 · ' + mentor
+  // 结果页顶部明确显示所查学校与姓名；免责声明固定只出现一次（在 #mentor-note）
+  $('#mentor-head').innerHTML = '所查学校：<strong>' + esc(school) + '</strong> ｜ 导师：<strong>' + esc(mentor) + '</strong>' +
+    ' <span class="hint">仅展示与该校该导师相关、且通过相关性过滤的公开正面讨论</span>'
   $('#mentor-result').innerHTML = '正在查询…'
   const live = await tryApi('/mentor', { q: school, m: mentor })
   if (!live || !live.items) {
     $('#mentor-result').innerHTML = '<div class="insufficient">暂无可展示的真实公开正面讨论；未收录不代表负面。本站不会编造内容。</div>'
     return
   }
+  // 不再输出第二份声明：#mentor-note 已常驻展示，全页仅一次
   $('#mentor-result').innerHTML = sourceBadge(live.meta) +
-    '<div class="notice">' + esc(live.notice || '口碑推荐，非全面评价；仅收录公开正面讨论，未收录不代表负面') + '</div>' +
     (live.items.length
       ? live.items.map((p) => '<div class="dim-card">' + postHtml(p) + '</div>').join('')
-      : '<div class="insufficient">暂无符合条件的真实公开正面讨论；未收录不代表负面。</div>')
+      : '<div class="insufficient">暂无符合条件的真实公开正面讨论（已剔除无关帖、其他学校导师帖与招生通知）；未收录不代表负面。</div>')
 }
+
+/* ------------------------------------------------ 两校对比 */
 
 function buildOfflineCompare(a, b) {
   const schools = (state.presets && state.presets.schools) || []
@@ -364,12 +482,19 @@ async function openCompare(a, b) {
       return '<div class="compare-dim"><strong>' + d.label + '</strong>：' + esc(x.note || '样本不足，不做对比') + '（当前 ' + n + ' 条）</div>'
     }
     const claims = (side && Array.isArray(side.claims)) ? side.claims.slice(0, 2) : []
+    // 同一 claim 的引用按 url 去重，避免重复渲染
     const claimList = claims.map((c) => {
-      const cit = c.citations && c.citations[0]
-      const href = cit ? safeUrl(cit.url) : ''
+      const seen = new Set()
+      const cits = (c.citations || []).filter((cit) => {
+        const k = cit.url || cit.id || ''
+        if (!k || seen.has(k)) return false
+        seen.add(k)
+        return true
+      })
+      const href = cits.length ? safeUrl(cits[0].url) : ''
       return '<div class="compare-claim">· ' + esc(stripTags(c.text || '')) +
         (href
-          ? ' <a href="' + esc(href) + '" target="_blank" rel="noopener noreferrer">查看原文 ↗</a>'
+          ? ' <a class="btn-link btn-link-sm" href="' + esc(href) + '" target="_blank" rel="noopener noreferrer">查看原文 ↗</a>'
           : '') +
       '</div>'
     }).join('')
@@ -379,9 +504,12 @@ async function openCompare(a, b) {
 
   $('#compare-result').innerHTML = sourceBadge(data.meta) +
     '<div class="notice">本页只并排展示两校各维度真实讨论，不评判优劣、不排名；任一侧样本不足的维度明确标注。</div>' +
+    '<div class="count-note">' + esc(COUNT_NOTE_COMPARE) + '</div>' +
     '<div class="compare-grid"><div class="compare-col"><h3>' + esc(a) + '</h3>' + renderSide('a') + '</div>' +
     '<div class="compare-col"><h3>' + esc(b) + '</h3>' + renderSide('b') + '</div></div>'
 }
+
+/* ------------------------------------------------ 事件与初始化 */
 
 function bindEvents() {
   $$('.nav-link, .crumb a').forEach((el) => el.addEventListener('click', (e) => {
@@ -392,10 +520,26 @@ function bindEvents() {
     const q = $('#school-input').value.trim()
     if (q) openSchool(q)
   })
-  $('#mentor-search').addEventListener('click', () => {
+  const mentorFromHome = () => {
     const s = $('#mentor-school-input').value.trim()
     const m = $('#mentor-input').value.trim()
     if (s && m) openMentor(s, m)
+  }
+  $('#mentor-search').addEventListener('click', mentorFromHome)
+  // 导师参考页顶栏搜索入口
+  const mentorFromPage = () => {
+    const s = $('#mentor-school-input2').value.trim()
+    const m = $('#mentor-input2').value.trim()
+    if (s && m) openMentor(s, m)
+  }
+  $('#mentor-search2').addEventListener('click', mentorFromPage)
+  ;['#mentor-school-input2', '#mentor-input2', '#mentor-school-input', '#mentor-input'].forEach((sel) => {
+    const el = $(sel)
+    if (el) el.addEventListener('keydown', (e) => {
+      if (e.key !== 'Enter') return
+      if (sel.endsWith('2')) mentorFromPage()
+      else mentorFromHome()
+    })
   })
   $('#compare-run').addEventListener('click', () => {
     const a = $('#compare-a').value.trim()
@@ -416,9 +560,6 @@ async function init() {
     renderHome()
     const status = await tryApi('/status', {})
     state.apiOnline = !!status
-    if (status && status.upstreamConfigured === false) {
-      // 上游未配置：首屏保持预置数据直出，不打扰用户
-    }
     const liveHot = await tryApi('/hot', {})
     if (liveHot && liveHot.items && liveHot.items.length) {
       state.hot = liveHot
