@@ -21,8 +21,79 @@ import {
   extractArabicNumbers,
   extractChineseNumbers,
 } from "./text.js";
+import { DIMENSIONS, canonicalUrl } from "./classifier.js";
+import { schoolAliases, findOtherSchools } from "./relevance.js";
 
 export const MIN_POSTS_FOR_SUMMARY = 3;
+/** 单个维度最多展示的结论条数（防止某个维度被大量结论淹没） */
+export const MAX_CLAIMS_PER_DIMENSION = 8;
+
+/** 一段文本在各维度上命中的「不同关键词」个数 */
+export function dimensionScores(text) {
+  const s = String(text || "");
+  const out = {};
+  for (const [key, def] of Object.entries(DIMENSIONS)) {
+    out[key] = def.keywords.filter((kw) => s.includes(kw)).length;
+  }
+  return out;
+}
+
+/**
+ * 维度相关性闸门：结论必须直接属于所在维度。
+ *   - 在本维度至少命中 1 个关键词；
+ *   - 本维度的命中数不得低于任何其他维度（避免把食堂/宿舍结论塞进城市生活）。
+ */
+export function claimBelongsToDimension(text, dimensionKey) {
+  if (!dimensionKey || !DIMENSIONS[dimensionKey]) return true;
+  const scores = dimensionScores(text);
+  const own = scores[dimensionKey] || 0;
+  if (own < 1) return false;
+  for (const [k, v] of Object.entries(scores)) {
+    if (k !== dimensionKey && v > own) return false;
+  }
+  return true;
+}
+
+/** 引用去重：按规范化 url（忽略 utm 等查询串），其次按 作者+标题 */
+export function dedupeCitations(citations) {
+  const seen = new Set();
+  const out = [];
+  for (const c of Array.isArray(citations) ? citations : []) {
+    if (!c) continue;
+    const k1 = canonicalUrl(c.url);
+    const k2 = (c.author || "") + "|" + (c.title || "");
+    if ((k1 && seen.has(k1)) || seen.has(k2)) continue;
+    if (k1) seen.add(k1);
+    seen.add(k2);
+    out.push(c);
+  }
+  return out;
+}
+
+/**
+ * 跨维度结论去重：同一条结论（逐字相同）只归入「最相关」的一个维度，
+ * 并列时归入靠前的维度。就地修改 dimensions[*].claims，返回被移除的数量。
+ * @param {Record<string, {claims: object[]}>} dimensions 以 core 维度键为 key
+ */
+export function dedupeClaimsAcrossDimensions(dimensions) {
+  const best = new Map();
+  for (const key of Object.keys(dimensions)) {
+    for (const c of dimensions[key].claims || []) {
+      const nk = normForCompare(c.text);
+      const score = (dimensionScores(c.text)[key]) || 0;
+      if (!best.has(nk) || score > best.get(nk).score) best.set(nk, { key, score });
+    }
+  }
+  let removed = 0;
+  for (const key of Object.keys(dimensions)) {
+    const before = (dimensions[key].claims || []).length;
+    dimensions[key].claims = (dimensions[key].claims || []).filter(
+      (c) => best.get(normForCompare(c.text)).key === key
+    );
+    removed += before - dimensions[key].claims.length;
+  }
+  return removed;
+}
 
 /** 违规定性词（出现即整条结论丢弃） */
 export const BANNED_PHRASES = Object.freeze([
@@ -195,7 +266,7 @@ export function verifyClaim(claim, posts) {
     };
   });
 
-  return { ok: true, citations, refs: validRefs };
+  return { ok: true, citations: dedupeCitations(citations), refs: validRefs };
 }
 
 /** 取正文首句（用于规则降级摘录） */
@@ -260,17 +331,24 @@ export function pickRelevantSentence(post, keywords = [], maxLen = 80) {
  * 规则降级：Top 3 原帖摘录。
  * 摘录句优先选含该维度关键词的句子，让降级内容更贴题。
  */
-export function buildFallbackClaims(posts, topN = 3, keywords = []) {
+export function buildFallbackClaims(posts, topN = 3, keywords = [], exclude = null) {
   const sorted = posts.slice().sort((a, b) => {
     if (b.voteUp !== a.voteUp) return b.voteUp - a.voteUp;
     if (b.commentCount !== a.commentCount) return b.commentCount - a.commentCount;
     return (b.editTime || 0) - (a.editTime || 0);
   });
-  const picked = sorted.slice(0, topN);
+  const kws = Array.isArray(keywords) ? keywords : [];
   const claims = [];
-  for (const p of picked) {
-    const sentence = pickRelevantSentence(p, keywords);
+  const used = new Set();
+  for (const p of sorted) {
+    if (claims.length >= topN) break;
+    const sentence = pickRelevantSentence(p, kws);
     if (!sentence) continue;
+    // 摘录必须贴题：句子（或标题）里至少命中一个本维度关键词，否则不当作本维度摘录
+    if (kws.length > 0 && !kws.some((kw) => sentence.includes(kw) || String(p.title || "").includes(kw))) continue;
+    const nk = normForCompare(sentence);
+    if (!nk || used.has(nk) || (exclude && exclude.has(nk))) continue;
+    used.add(nk);
     claims.push({
       text: sentence,
       refs: [posts.indexOf(p)],
@@ -300,8 +378,9 @@ export function buildFallbackClaims(posts, topN = 3, keywords = []) {
  * @param {object} args.llmMeta summarizer 返回的 {ok, reason, attempts, model}
  * @returns {object} 最终可展示的归纳结果
  */
-export function verifyAndFinalizeSummary({ claims, posts, llmMeta = {}, keywords = [] } = {}) {
+export function verifyAndFinalizeSummary({ claims, posts, llmMeta = {}, keywords = [], dimensionKey = "", school = "" } = {}) {
   const list = Array.isArray(posts) ? posts : [];
+  const aliases = school ? schoolAliases(school) : [];
 
   /* 样本不足：不做任何归纳 */
   if (list.length < MIN_POSTS_FOR_SUMMARY) {
@@ -326,9 +405,23 @@ export function verifyAndFinalizeSummary({ claims, posts, llmMeta = {}, keywords
       rejections.push({ text: String((c && c.text) || "").slice(0, 120), reason: v.reason });
       continue;
     }
+    // 闸 5：结论不得夹带其他学校名（防跨校串扰）
+    if (aliases.length > 0 && findOtherSchools(c.text, aliases).length > 0) {
+      rejections.push({ text: String(c.text).slice(0, 120), reason: "foreign_school" });
+      continue;
+    }
+    // 闸 6：结论必须直接属于所在维度（实时与预置共用同一套规则）
+    if (dimensionKey && !claimBelongsToDimension(c.text, dimensionKey)) {
+      rejections.push({ text: String(c.text).slice(0, 120), reason: "off_dimension" });
+      continue;
+    }
     const key = normForCompare(c.text);
     if (seenText.has(key)) {
       rejections.push({ text: String(c.text).slice(0, 120), reason: "duplicate" });
+      continue;
+    }
+    if (accepted.length >= MAX_CLAIMS_PER_DIMENSION) {
+      rejections.push({ text: String(c.text).slice(0, 120), reason: "over_cap" });
       continue;
     }
     seenText.add(key);

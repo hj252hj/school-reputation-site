@@ -9,6 +9,9 @@ import {
   buildCompareCard,
 } from './engine-adapter.js'
 
+// 缓存版本号：口碑卡生成规则变更（摘录锚定/维度闸门等）时递增，使旧规则下的 24h 缓存立即失效
+const CACHE_VER = 'v3:'
+
 function corsHeaders(env) {
   return {
     'Access-Control-Allow-Origin': (env && env.ALLOWED_ORIGIN) || '*',
@@ -159,7 +162,7 @@ export function createWorker(options = {}) {
   }
 
   async function handleSchool(q) {
-    const key = 'school:' + q
+    const key = CACHE_VER + 'school:' + q
     return withCache(key, 'zhihuSearch', async () => {
       const topics = ['宿舍', '食堂', '就业', '学习氛围', '城市生活']
       const rawPosts = []
@@ -187,7 +190,7 @@ export function createWorker(options = {}) {
   }
 
   async function handleMentor(q, m) {
-    const key = 'mentor:' + q + ':' + m
+    const key = CACHE_VER + 'mentor:' + q + ':' + m
     return withCache(key, 'zhihuSearch', async () => {
       const mentorQuery = /导师|教授|老师/.test(m) ? (q + ' ' + m) : (q + ' ' + m + ' 导师')
       const r = await fetchRawItems(mentorQuery)
@@ -200,7 +203,7 @@ export function createWorker(options = {}) {
   }
 
   async function handleCompare(a, b) {
-    const key = 'compare:' + a + ':' + b
+    const key = CACHE_VER + 'compare:' + a + ':' + b
     return withCache(key, 'zhihuSearch', async () => {
       // 复用单校缓存与完整五维口碑卡，避免重复请求上游
       const [ra, rb] = await Promise.all([handleSchool(a), handleSchool(b)])
@@ -230,7 +233,7 @@ export function createWorker(options = {}) {
   // 热榜议题站内检索：单条查询、Count=10、不翻页；结果只做归一化与去重，不编造内容。
   // 使用独立计数上限（zhihuSearch 共 4000/天），24 小时缓存避免重复消耗。
   async function handleSearch(query) {
-    const key = 'search:' + query
+    const key = CACHE_VER + 'search:' + query
     return withCache(key, 'zhihuSearch', async () => {
       const r = await fetchRawItems(query)
       if (!r.ok) return r

@@ -19,7 +19,13 @@ import {
   comparePosts,
 } from "./classifier.js";
 import { summarizeWithDeepSeek } from "./summarizer.js";
-import { verifyAndFinalizeSummary } from "./verifier.js";
+import {
+  verifyAndFinalizeSummary,
+  dedupeClaimsAcrossDimensions,
+  buildFallbackClaims,
+  NOTICE_FALLBACK,
+} from "./verifier.js";
+import { normForCompare } from "./text.js";
 import { aggregateMentor } from "./mentor.js";
 import { filterBySchoolRelevance, schoolAliases } from "./relevance.js";
 
@@ -39,6 +45,15 @@ export {
   schoolAliases,
 };
 export { verifyClaim, buildFallbackClaims, firstSentence, pickRelevantSentence } from "./verifier.js";
+export {
+  dimensionScores,
+  claimBelongsToDimension,
+  dedupeCitations,
+  dedupeClaimsAcrossDimensions,
+  MAX_CLAIMS_PER_DIMENSION,
+} from "./verifier.js";
+export { canonicalUrl } from "./classifier.js";
+export { findOtherSchools, hasOtherSchool, splitSentences } from "./relevance.js";
 export { mentionsSchool, isMultiSchoolRoundup, extractSchoolSentences } from "./relevance.js";
 export * as text from "./text.js";
 
@@ -97,6 +112,8 @@ async function summarizeDimension({ school, key, dim, llmConfig }) {
     posts: llmPosts,
     llmMeta: llmRes,
     keywords: DIMENSIONS[key] ? DIMENSIONS[key].keywords : [],
+    dimensionKey: key,
+    school,
   });
   return {
     ...base,
@@ -134,6 +151,7 @@ export async function buildSchoolCard({ school, rawPosts, nowSec = Math.floor(Da
   for (const key of DIMENSION_KEYS) {
     dimensions[key] = await summarizeDimension({ school, key, dim: agg.dimensions[key], llmConfig: cfg });
   }
+  const crossDimRemoved = finalizeAcrossDimensions(dimensions);
 
   const sufficientDims = DIMENSION_KEYS.filter((k) => dimensions[k].sufficient);
 
@@ -154,9 +172,35 @@ export async function buildSchoolCard({ school, rawPosts, nowSec = Math.floor(Da
         aliases: schoolAliases(school),
         dropped: relevance.dropped.length,
         trimmed: relevance.trimmed,
+        titleOnly: relevance.titleOnly,
       },
+      crossDimensionDuplicatesRemoved: crossDimRemoved,
     },
   };
+}
+
+/**
+ * 跨维度收尾：同一条结论只归一个最相关维度；
+ * 某维度因此一条不剩时，重新生成不与其他维度重复的「规则原文摘录」。
+ * @returns {number} 被移除的重复结论条数
+ */
+function finalizeAcrossDimensions(dimensions) {
+  const removed = dedupeClaimsAcrossDimensions(dimensions);
+  const used = new Set();
+  for (const k of DIMENSION_KEYS) {
+    for (const c of dimensions[k].claims || []) used.add(normForCompare(c.text));
+  }
+  for (const k of DIMENSION_KEYS) {
+    const d = dimensions[k];
+    if (!d.sufficient || (d.claims || []).length > 0) continue;
+    const fb = buildFallbackClaims(d.posts || [], 3, DIMENSIONS[k].keywords, used);
+    d.claims = fb;
+    d.mode = "fallback_rule";
+    d.degraded = "llm";
+    d.notice = NOTICE_FALLBACK;
+    for (const c of fb) used.add(normForCompare(c.text));
+  }
+  return removed;
 }
 
 /**

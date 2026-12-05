@@ -169,8 +169,20 @@ export function comparePosts(a, b) {
   return String(a.id).localeCompare(String(b.id));
 }
 
+/** 规范化链接：去掉查询串与锚点，utm 参数不同的同一篇回答视为同一条 */
+export function canonicalUrl(url) {
+  const s = String(url || "").trim();
+  if (!s) return "";
+  try {
+    const u = new URL(s);
+    return (u.origin + u.pathname).replace(/\/+$/, "").toLowerCase();
+  } catch {
+    return s.split("?")[0].split("#")[0].replace(/\/+$/, "").toLowerCase();
+  }
+}
+
 /**
- * 归一化 + 去重（按 id，其次按 url）。
+ * 归一化 + 去重（按 id，其次按规范化 url）。
  * 保留首次出现的那条；若后出现者字段更完整（有作者/有赞），用其补齐空字段。
  */
 export function normalizeAndDedupe(rawPosts, source) {
@@ -178,7 +190,7 @@ export function normalizeAndDedupe(rawPosts, source) {
   const byKey = new Map();
   for (const raw of list) {
     const post = normalizePost(raw, source);
-    const keys = [post.id, post.url].filter(Boolean);
+    const keys = [post.id, canonicalUrl(post.url)].filter(Boolean);
     let existing = null;
     for (const k of keys) {
       if (byKey.has(k)) {

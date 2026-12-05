@@ -1,17 +1,22 @@
 /**
- * relevance.js —— 学校相关性过滤（防跨校串扰）
+ * relevance.js —— 学校相关性过滤与摘录锚定（防跨校串扰）
  *
  * 背景：知乎搜索「XX大学 宿舍」常返回「盘点全国高校宿舍」这类多校盘点帖，
- * 或标题里带其他学校名、摘要里只有一句话提到目标学校的帖子。直接归类会把
- * 别的学校的情况算到目标学校头上，属于事实性串扰，必须在归类前剔除。
+ * 或标题里带所查学校、但正文摘要里夹着别校段落的帖子。直接展示摘录会把
+ * 别的学校的情况算到目标学校头上，属于事实性串扰。
  *
- * 口径（保守优先，宁可少收不串校）：
- *   1. 学校别名表：全名 + 去掉「大学/学院/职业技术学院」等后缀的简称（如「清华」「安师大」）；
- *      简称只在长度 >= 3 时启用，避免「中国」「北方」这类过短歧义词误命中。
- *   2. 帖子必须命中至少一个别名（标题或正文），否则整条剔除。
- *   3. 命中后若为「多校盘点帖」（标题同时出现 >= 2 所其他学校），则只保留
- *      包含目标学校别名的正文句子（段落截取），并在结果上打 relevanceNote 标记；
- *      若截取后没有剩余内容，整条剔除。
+ * 口径（保守优先，宁可少展示也不串校）：
+ *   1. 学校别名表：全名 + 去掉「大学/学院」后缀的简称 + 常见简称（清华 / 北大 / 安师大 …）。
+ *   2. 帖子标题与正文都没有所查学校别名 → 整帖剔除。
+ *   3. 摘录锚定：只要满足下列任一条件，摘录就只保留「含所查学校别名、且不含任何
+ *      其他学校名」的句子，其余句子一律不展示：
+ *        a. 标题没有所查学校别名（只在正文里顺带提到）；
+ *        b. 标题同时出现 >= 2 所其他学校（多校盘点帖）；
+ *        c. 正文摘要里出现了其他学校名。
+ *   4. 锚定后一句都没剩：
+ *        - 标题本身明确指向所查学校（且不含其他校名）→ 保留，摘录置空，只留「标题 + 原文链接」；
+ *        - 否则整帖剔除。
+ *   5. 被截取或置空的帖子同时清空精选评论（评论无法确认指向哪所学校）。
  */
 
 /** 常见高校后缀，用于派生简称 */
@@ -20,7 +25,7 @@ const SUFFIXES = ["职业技术学院", "职业学院", "科学技术大学", "�
 /** 额外补充的常见简称（无法由后缀规则派生） */
 const EXTRA_ALIASES = {
   清华大学: ["清华"],
-  北京大学: ["北大", "北京大学"],
+  北京大学: ["北大"],
   浙江大学: ["浙大"],
   复旦大学: ["复旦"],
   南京大学: ["南大"],
@@ -33,6 +38,28 @@ const EXTRA_ALIASES = {
 };
 
 /**
+ * 常见「其他学校」简称：正文里出现这些词（且不属于所查学校别名）就视为串入了别校内容。
+ * 只收录不易与普通词汇撞车的简称。
+ */
+const KNOWN_OTHER_ABBREV = [
+  "清华", "北大", "浙大", "复旦", "南大", "上交", "上海交大", "武大", "华科", "同济",
+  "中科大", "哈工大", "北航", "北理工", "南开", "厦大", "川大", "西交", "北师大", "华南理工",
+  "中山大学", "华东师大", "华师大", "东北大学", "吉大", "西工大", "电子科大",
+];
+
+/** 前缀里常见的虚词/动词字，识别校名时先剥掉 */
+const LEAD_FUNC_RE = /^[和与及跟比在的是去到从对像如考上读念进入这所那该各某本其每很多好]+/;
+/** 前缀以这些词结尾时视为泛指（「综合性大学」「考上大学」），不是具体校名 */
+const GENERIC_SUFFIX = [
+  "综合性", "研究型", "双一流", "一流", "普通", "知名", "名牌", "重点", "本科", "专科", "高等",
+  "国内", "国外", "海外", "全国", "中国", "软科中国", "所有", "不同", "其他", "很多", "理工科",
+  "文科", "工科", "师范类", "体验", "美好", "心仪", "理想", "心中", "各", "这", "那",
+  "读", "念", "上", "考", "的", "了", "是", "在", "去", "到", "对", "考上", "考入",
+];
+/** 以「学院」结尾时，只有这些前缀才当作独立院校（排除「经管学院」「新闻学院」等校内院系） */
+const COLLEGE_SCHOOL_RE = /(职业技术|职业|师范|理工|工业|交通|科技)$/;
+
+/**
  * 生成某学校的可接受别名列表。
  * @param {string} school
  * @returns {string[]}
@@ -41,13 +68,11 @@ export function schoolAliases(school) {
   const name = String(school || "").trim();
   if (!name) return [];
   const set = new Set([name]);
-  // 去掉后缀派生简称
   for (const suf of SUFFIXES) {
     if (name.length > suf.length + 1 && name.endsWith(suf)) {
       set.add(name.slice(0, name.length - suf.length));
     }
   }
-  // 规则派生：取「大学/学院」前面的部分 + 常见缩写
   const m = name.match(/^(.{2,6}?)(大学|学院)$/);
   if (m) {
     const stem = m[1];
@@ -66,45 +91,82 @@ export function schoolAliases(school) {
   );
 }
 
-/** 帖子正文里是否提到目标学校 */
+/** 帖子标题/正文里是否提到目标学校 */
 export function mentionsSchool(post, aliases) {
   if (!Array.isArray(aliases) || aliases.length === 0) return true;
   const hay = String((post && post.title) || "") + " " + String((post && post.plainExcerpt) || "");
   return aliases.some((a) => hay.includes(a));
 }
 
-/** 判断是否多校盘点帖：标题里出现 >= 2 个「XX大学/XX学院」形态的校名 */
-export function isMultiSchoolRoundup(post, aliases) {
-  const title = String((post && post.title) || "");
-  const hits = title.match(/[一-龥]{2,8}(?:大学|学院|职业技术学院)/g) || [];
-  const distinct = new Set(hits);
-  const self = new Set(aliases || []);
-  let others = 0;
-  for (const h of distinct) {
-    if (![...self].some((a) => h.includes(a) || a.includes(h))) others++;
+/**
+ * 找出文本里出现的「其他学校」名称（不含所查学校自己的别名）。
+ * @param {string} text
+ * @param {string[]} aliases 所查学校别名
+ * @returns {string[]} 去重后的其他学校名
+ */
+export function findOtherSchools(text, aliases) {
+  let t = String(text || "");
+  if (!t) return [];
+  const own = Array.from(aliases || []).sort((a, b) => b.length - a.length);
+  // 先把所查学校的别名替换成占位符，剩下的校名才是「别校」
+  for (const a of own) t = t.split(a).join("▲");
+  const hits = new Set();
+  for (const m of t.matchAll(/[一-龥]{2,5}(?:大学|学院)/g)) {
+    const hit = m[0];
+    const suffix = hit.endsWith("大学") ? "大学" : "学院";
+    let prefix = hit.slice(0, -2).replace(LEAD_FUNC_RE, "");
+    if (prefix.length < 2) continue;
+    if (GENERIC_SUFFIX.some((g) => prefix.endsWith(g))) continue;
+    if (suffix === "学院" && !COLLEGE_SCHOOL_RE.test(prefix)) continue;
+    hits.add(prefix + suffix);
   }
-  return others >= 2;
+  for (const k of KNOWN_OTHER_ABBREV) {
+    if (t.includes(k)) hits.add(k);
+  }
+  return Array.from(hits);
+}
+
+/** 文本里是否出现其他学校名 */
+export function hasOtherSchool(text, aliases) {
+  return findOtherSchools(text, aliases).length > 0;
+}
+
+/** 判断是否多校盘点帖：标题里同时出现 >= 2 所其他学校 */
+export function isMultiSchoolRoundup(post, aliases) {
+  return findOtherSchools(String((post && post.title) || ""), aliases).length >= 2;
+}
+
+/** 按句切分正文 */
+export function splitSentences(text) {
+  const body = String(text || "").replace(/\s+/g, " ").trim();
+  if (!body) return [];
+  return body.split(/(?<=[。！？!?；;])/).map((s) => s.trim()).filter(Boolean);
 }
 
 /**
- * 把正文按句切开后只保留包含目标学校别名的句子。
- * @returns {string} 截取后的正文；无命中返回空串
+ * 摘录锚定：只保留「含所查学校别名、且不含其他学校名」的句子。
+ * @returns {string} 锚定后的文本；一句都锚不到返回空串
  */
 export function extractSchoolSentences(text, aliases) {
-  const body = String(text || "").replace(/\s+/g, " ").trim();
-  if (!body) return "";
-  if (!Array.isArray(aliases) || aliases.length === 0) return body;
-  const sentences = body.split(/(?<=[。！？!?；;])/).map((s) => s.trim()).filter(Boolean);
-  const kept = sentences.filter((s) => aliases.some((a) => s.includes(a)));
-  return kept.join("");
+  const sentences = splitSentences(text);
+  if (sentences.length === 0) return "";
+  if (!Array.isArray(aliases) || aliases.length === 0) return sentences.join(" ");
+  const kept = sentences.filter(
+    (s) => aliases.some((a) => s.includes(a)) && !hasOtherSchool(s, aliases)
+  );
+  return kept.join(" ");
 }
 
+const NOTE_CLIPPED = "已按所查学校名锚定取段";
+const NOTE_TITLE_ONLY = "摘录无法锚定到所查学校，仅保留标题与原文链接";
+
 /**
- * 过滤一批原始帖子，剔除与目标学校无关的内容。
- * 返回 { kept, dropped, trimmed }：
- *   kept    —— 保留的帖子（多校盘点帖已截取正文）
- *   dropped —— 被整条剔除的帖子
- *   trimmed —— 被截取过正文的帖子数量
+ * 过滤一批原始帖子，剔除与目标学校无关的内容，并对摘录做锚定。
+ * 返回 { kept, dropped, trimmed, titleOnly }：
+ *   kept      —— 保留的帖子（摘录已锚定）
+ *   dropped   —— 被整条剔除的帖子
+ *   trimmed   —— 摘录被截取（只留锚定段落）的帖子数量
+ *   titleOnly —— 摘录无法锚定、只保留标题与原文链接的帖子数量
  *
  * @param {object[]} posts 已归一化的帖子
  * @param {string} school 目标学校
@@ -112,11 +174,12 @@ export function extractSchoolSentences(text, aliases) {
 export function filterBySchoolRelevance(posts, school) {
   const list = Array.isArray(posts) ? posts : [];
   const aliases = schoolAliases(school);
-  if (aliases.length === 0) return { kept: list, dropped: [], trimmed: 0 };
+  if (aliases.length === 0) return { kept: list, dropped: [], trimmed: 0, titleOnly: 0 };
 
   const kept = [];
   const dropped = [];
   let trimmed = 0;
+  let titleOnly = 0;
 
   for (const p of list) {
     const title = String((p && p.title) || "");
@@ -124,39 +187,51 @@ export function filterBySchoolRelevance(posts, school) {
     const titleHas = aliases.some((a) => title.includes(a));
     const bodyHas = aliases.some((a) => body.includes(a));
 
+    // 标题与正文都没提到所查学校：整帖剔除
     if (!titleHas && !bodyHas) {
       dropped.push(p);
       continue;
     }
 
-    // 标题未命中、只在正文顺带提一句：疑似多校盘点帖，做段落截取
-    if (!titleHas && bodyHas) {
-      const clipped = extractSchoolSentences(body, aliases);
-      if (!clipped) {
-        dropped.push(p);
-        continue;
-      }
-      if (clipped !== body) {
-        trimmed++;
-        kept.push({ ...p, plainExcerpt: clipped, excerpt: clipped, relevanceNote: "已截取仅含所查学校的段落" });
-        continue;
-      }
-    }
+    const titleOthers = findOtherSchools(title, aliases);
+    const roundup = titleOthers.length >= 2;
+    const bodyHasOther = hasOtherSchool(body, aliases);
+    const needClip = !titleHas || roundup || bodyHasOther;
 
-    // 标题本身是多校盘点：同样只保留相关段落
-    if (isMultiSchoolRoundup(p, aliases)) {
-      const clipped = extractSchoolSentences(body, aliases);
-      if (!clipped) {
-        dropped.push(p);
-        continue;
-      }
-      trimmed++;
-      kept.push({ ...p, plainExcerpt: clipped, excerpt: clipped, relevanceNote: "已截取仅含所查学校的段落" });
+    if (!needClip) {
+      kept.push(p);
       continue;
     }
 
-    kept.push(p);
+    const clipped = extractSchoolSentences(body, aliases);
+    if (clipped) {
+      if (clipped !== body.replace(/\s+/g, " ").trim()) trimmed++;
+      kept.push({
+        ...p,
+        plainExcerpt: clipped,
+        excerpt: clipped,
+        relevanceNote: NOTE_CLIPPED,
+        featuredComments: [],
+        commentNote: "",
+      });
+      continue;
+    }
+
+    // 摘录一句都锚不到：标题明确指向所查学校且未夹带别校 → 只留标题 + 原文链接；否则整帖剔除
+    if (titleHas && !roundup && titleOthers.length === 0) {
+      titleOnly++;
+      kept.push({
+        ...p,
+        plainExcerpt: "",
+        excerpt: "",
+        relevanceNote: NOTE_TITLE_ONLY,
+        featuredComments: [],
+        commentNote: "",
+      });
+      continue;
+    }
+    dropped.push(p);
   }
 
-  return { kept, dropped, trimmed };
+  return { kept, dropped, trimmed, titleOnly };
 }

@@ -36,6 +36,7 @@ function formatPostForApi(p) {
     date: editTime ? new Date(editTime * 1000).toISOString().slice(0, 10) : '',
     featuredComments: Array.isArray(p.featuredComments) ? p.featuredComments : [],
     commentNote: p.commentNote || '',
+    relevanceNote: p.relevanceNote || '',
     comments: Array.isArray(p.featuredComments)
       ? p.featuredComments.map((c) => ({ content: c }))
       : [],
@@ -140,11 +141,20 @@ export async function buildSchoolCard(input = {}) {
     relevance: {
       dropped: relevance.dropped.length,
       trimmed: relevance.trimmed,
-      note: relevance.dropped.length || relevance.trimmed
-        ? '已过滤与所查学校无关的帖子；多校盘点帖仅保留与所查学校相关的段落'
-        : '',
+      titleOnly: relevance.titleOnly || 0,
+      crossDimensionDuplicatesRemoved: (coreCard.meta && coreCard.meta.crossDimensionDuplicatesRemoved) || 0,
+      note: relevanceNote(relevance),
     },
   }
+}
+
+/** 徽章/提示文案：只如实描述实际做过的处理，不宣称「已全部过滤」 */
+function relevanceNote(r) {
+  const parts = []
+  if (r.dropped.length) parts.push('剔除与所查学校无关的帖子 ' + r.dropped.length + ' 条')
+  if (r.trimmed) parts.push('摘录截取为只含所查学校的句子 ' + r.trimmed + ' 条')
+  if (r.titleOnly) parts.push('无法锚定到所查学校的摘录 ' + r.titleOnly + ' 条改为仅显示标题与原文链接')
+  return parts.length ? '摘录按所查学校名/别名锚定取段：' + parts.join('；') : ''
 }
 
 function toCoreCardShape(apiCard) {

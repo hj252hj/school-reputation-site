@@ -83,7 +83,7 @@ function renderHome() {
       '<span class="badge ' + (ready ? 'ready' : 'pending') + '">' +
       (ready ? '预置数据 · 真实讨论' : '未同步 · 待实时查询') + '</span>' +
       '<h4>' + esc(s.name) + '</h4>' +
-      '<p>' + (ready ? '已收录 ' + s.postCount + ' 条（去重后）真实公开讨论，点击直出' : '暂无预置真实数据，点击后可尝试实时查询') + '</p>' +
+      '<p>' + (ready ? '已收录 ' + s.postCount + ' 条（去重、剔除无关帖后）真实公开讨论，点击直出' : '暂无预置真实数据，点击后可尝试实时查询') + '</p>' +
       '</div>'
   }).join('')
   $$('#school-cards .card').forEach((card) => {
@@ -171,59 +171,73 @@ function firstCleanSentence(text, maxLen) {
   return chosen.length > maxLen ? chosen.slice(0, maxLen) + '…' : chosen
 }
 
-/** 学校别名（前端简化版，与 Worker relevance.js 口径一致） */
-function schoolAliases(name) {
-  const n = String(name || '').trim()
-  if (!n) return []
-  const out = new Set([n])
-  const extra = {
-    清华大学: ['清华'], 北京大学: ['北大'], 浙江大学: ['浙大'], 复旦大学: ['复旦'],
-    南京大学: ['南大'], 上海交通大学: ['上交', '上海交大'], 武汉大学: ['武大'],
-    华中科技大学: ['华科', '华中科大'], 同济大学: ['同济'],
-    安徽师范大学: ['安师大'], 芜湖职业技术学院: ['芜职'],
+/** 规范化链接：忽略 utm 等查询串，同一篇回答只算一条 */
+function canonUrl(u) {
+  try {
+    const x = new URL(String(u || '').trim())
+    return (x.origin + x.pathname).replace(/\/+$/, '').toLowerCase()
+  } catch (_) {
+    return String(u || '').split('?')[0].replace(/\/+$/, '').toLowerCase()
   }
-  for (const a of extra[n] || []) out.add(a)
-  const m = n.match(/^(.{2,6}?)(大学|学院)$/)
-  if (m) out.add(m[1])
-  // 显式简称（如「北大」「浙大」）即使只有 2 字也保留；规则派生的简称要求 >=3 字
-  return Array.from(out).filter((a) => a === n || a.length >= 3 || (extra[n] || []).includes(a))
 }
 
-/** 只保留含目标学校的正文句子（多校盘点帖防串扰） */
-function clipToSchool(body, aliases) {
-  const text = String(body || '').replace(/\s+/g, ' ').trim()
-  if (!text || !aliases.length) return text
-  const sentences = text.split(/(?<=[。！？!?；;])/).map((s) => s.trim()).filter(Boolean)
-  const kept = sentences.filter((s) => aliases.some((a) => s.includes(a)))
-  return kept.join('')
+/** 按规范化链接去重（保持原顺序） */
+function dedupePosts(list) {
+  const seen = new Set()
+  return (list || []).filter((p) => {
+    const k = canonUrl(p && p.url) || (p && p.id) || ''
+    if (!k || seen.has(k)) return false
+    seen.add(k)
+    return true
+  })
+}
+
+/** 引用去重：规范化链接 + 作者/标题，避免同一来源行渲染两次 */
+function dedupeCitations(list) {
+  const seen = new Set()
+  return (list || []).filter((c) => {
+    if (!c) return false
+    const k1 = canonUrl(c.url)
+    const k2 = (c.author || '') + '|' + (c.title || '')
+    if ((k1 && seen.has(k1)) || seen.has(k2)) return false
+    if (k1) seen.add(k1)
+    seen.add(k2)
+    return true
+  })
+}
+
+/** 结论去重：同一维度内逐字相同的结论只留一条，并对其引用去重 */
+function dedupeClaims(list) {
+  const seen = new Set()
+  const out = []
+  for (const c of list || []) {
+    const key = stripTags(c && c.text).replace(/[^一-龥A-Za-z0-9]/g, '')
+    if (!key || seen.has(key)) continue
+    seen.add(key)
+    out.push({ ...c, citations: dedupeCitations(c.citations) })
+  }
+  return out
+}
+
+/** 预置数据的口径说明：只如实描述离线精修时实际做过的处理 */
+function presetRelevanceNote(rel) {
+  if (!rel) return ''
+  const parts = []
+  if (rel.dropped) parts.push('剔除与所查学校无关的帖子 ' + rel.dropped + ' 条')
+  if (rel.trimmed) parts.push('摘录截取为只含所查学校的句子 ' + rel.trimmed + ' 条')
+  if (rel.titleOnly) parts.push('无法锚定到所查学校的摘录 ' + rel.titleOnly + ' 条改为仅显示标题与原文链接')
+  return parts.length ? '摘录按所查学校名/别名锚定取段：' + parts.join('；') : ''
 }
 
 function convertPreset(school) {
-  const allPosts = []
-  const seen = new Set()
-  const aliases = schoolAliases(school.name)
-  const sourceList = Array.isArray(school.posts) ? school.posts : []
-  sourceList.forEach((p) => {
-    const key = p.id || p.url
-    if (key && seen.has(key)) return
-    if (key) seen.add(key)
-    // 跨校串扰：无关帖整条剔除；多校盘点帖只保留与所查学校相关的段落
-    const hay = stripTags(p.title) + ' ' + stripTags(p.excerpt)
-    if (aliases.length && !aliases.some((a) => hay.includes(a))) return
-    if (aliases.length && !aliases.some((a) => stripTags(p.title).includes(a))) {
-      const clipped = clipToSchool(stripTags(p.excerpt), aliases)
-      if (!clipped) return
-      allPosts.push({ ...p, excerpt: clipped })
-      return
-    }
-    allPosts.push(p)
-  })
+  // 预置帖子已在离线精修时按「所查学校名/别名」锚定摘录；这里只做去重与五维归类。
+  // 五维归类只看标题+摘录里的维度关键词（与线上实时口径一致，不再依赖检索词标签）。
+  const allPosts = dedupePosts(Array.isArray(school.posts) ? school.posts : [])
 
   const dims = {}
   const now = Date.now() / 1000
   DIMENSIONS.forEach((d) => {
     const matched = allPosts.filter((p) => {
-      if (p.dimension === d.key) return true
       const hay = (stripTags(p.title) + ' ' + stripTags(p.excerpt)).toLowerCase()
       return d.keywords.some((kw) => hay.includes(kw.toLowerCase()))
     })
@@ -242,32 +256,15 @@ function convertPreset(school) {
     })
     const sufficient = matched.length >= 3
 
-    // 优先使用离线生成并通过四道回链校验的逐维 AI 归纳结论（静态内置）
-    const builtIn = school.aiSummaries && school.aiSummaries[d.key]
-    const builtInClaims = builtIn && Array.isArray(builtIn.claims) ? builtIn.claims : []
-    const useBuiltIn = sufficient && builtInClaims.length > 0
-    const claims = useBuiltIn
-      ? builtInClaims.map((c) => ({
-          text: c.text,
-          citations: (c.citations || []).map((x) => ({
-            id: x.id, title: x.title, url: x.url, author: x.author || '知乎用户',
-            editTime: x.editTime || 0, voteUp: x.voteUp || 0, commentCount: x.commentCount || 0,
-          })),
-        })).filter((c) => c.text && c.citations.length && c.citations.every((x) => x.url))
-      : sufficient
-        ? matched.slice(0, 3).map((p) => ({
-            text: firstCleanSentence(p.excerpt || p.title, 90),
-            citations: [{
-              id: p.id,
-              title: stripTags(p.title),
-              url: p.url,
-              author: p.author || '知乎用户',
-              editTime: p.editTime || 0,
-              voteUp: Number(p.voteUpCount || p.voteUp || 0),
-              commentCount: Number(p.commentCount || 0),
-            }],
-          })).filter((c) => c.text && c.citations[0].url)
-        : []
+    // 逐维结论一律来自离线精修后静态内置的 aiSummaries（AI 结论或原文摘录，已按同一套闸门处理）
+    const built = school.aiSummaries && school.aiSummaries[d.key]
+    const builtClaims = built && Array.isArray(built.claims)
+      ? dedupeClaims(built.claims).filter((c) => c.text && (c.citations || []).length && c.citations.every((x) => x.url))
+      : []
+    const mode = !sufficient ? 'insufficient' : ((built && built.mode) || 'fallback_rule')
+    const notice = mode === 'llm'
+      ? ''
+      : (mode === 'insufficient' ? '样本少于 3 条，数据不足，不做归纳' : '以下为原文摘录，未经 AI 归纳')
 
     const makeLayer = (arr) => ({ count: arr.length, posts: arr })
     dims[d.key] = {
@@ -276,11 +273,9 @@ function convertPreset(school) {
       count: matched.length,
       sufficient,
       insufficient: !sufficient,
-      mode: useBuiltIn ? 'llm' : (sufficient ? 'fallback_rule' : 'insufficient'),
-      notice: useBuiltIn
-        ? ''
-        : (sufficient ? '以下为原文摘录，未经 AI 归纳' : '样本少于 3 条，数据不足，不做归纳'),
-      claims,
+      mode,
+      notice,
+      claims: sufficient ? builtClaims : [],
       layers: {
         recent3m: makeLayer(layers.recent3m),
         within1y: makeLayer(layers.within1y),
@@ -292,7 +287,12 @@ function convertPreset(school) {
       })),
     }
   })
-  return { school: school.name, dimensions: dims, dataMode: 'excerpt' }
+  return {
+    school: school.name,
+    dimensions: dims,
+    dataMode: 'excerpt',
+    relevance: { note: presetRelevanceNote(school.relevance) },
+  }
 }
 
 function postHtml(p) {
@@ -302,16 +302,21 @@ function postHtml(p) {
   const dateStr = p.date || (p.editTime ? new Date(Number(p.editTime) * 1000).toISOString().slice(0, 10) : '')
   const excerpt = stripTags(p.excerpt || p.plainExcerpt || '')
   const href = safeUrl(p.url)
+  const excerptHtml = excerpt
+    ? '<div class="post-excerpt">' + esc(excerpt.slice(0, 180)) + '</div>'
+    : (p.relevanceNote
+      ? '<div class="post-excerpt hint">该帖摘录无法锚定到所查学校名，仅保留标题与原文链接。</div>'
+      : '')
   return '<div class="post">' +
     '<div class="post-title">' + esc(stripTags(p.title || '（无标题）')) + '</div>' +
     '<div class="post-meta">' + esc(author) + ' · ' + vote + ' 赞同 · ' + cmt + ' 评论' + (dateStr ? ' · 编辑于 ' + esc(dateStr) : '') + '</div>' +
-    '<div class="post-excerpt">' + esc(excerpt.slice(0, 180)) + '</div>' +
+    excerptHtml +
     (href ? '<a class="btn-link" href="' + esc(href) + '" target="_blank" rel="noopener noreferrer">查看原文 ↗</a>' : '') +
     '</div>'
 }
 
 function claimsHtml(dim) {
-  const claims = Array.isArray(dim.claims) ? dim.claims : []
+  const claims = dedupeClaims(Array.isArray(dim.claims) ? dim.claims : [])
   if (dim.insufficient) {
     return '<div class="insufficient">数据不足（少于 3 条），不做归纳，仅供缩小范围参考。</div>'
   }
@@ -324,15 +329,8 @@ function claimsHtml(dim) {
   return '<div class="summary-box">' +
     '<div class="summary-head">' + esc(modeLabel) + ' · 当前「' + esc(dim.label || '') + '」维度</div>' +
     claims.map((c) => {
-      const rawCits = Array.isArray(c.citations) ? c.citations : []
-      // 按 url 去重，避免同一来源被重复渲染
-      const seen = new Set()
-      const cits = rawCits.filter((cit) => {
-        const k = cit.url || cit.id || ''
-        if (!k || seen.has(k)) return false
-        seen.add(k)
-        return true
-      })
+      // 引用按规范化链接 + 作者/标题去重，避免同一来源行渲染两次
+      const cits = dedupeCitations(Array.isArray(c.citations) ? c.citations : [])
       const citHtml = cits.map((cit) => {
         const href = safeUrl(cit.url)
         return '<span class="cit-item">' +
@@ -361,7 +359,7 @@ function renderSchool(data, meta, preset) {
     '<span class="badge ' + (preset && preset.status === 'ready' ? 'ready' : 'pending') + '">' +
     (preset && preset.status === 'ready' ? '含预置兜底' : '实时扩展') + '</span>' +
     (data && data.relevance && data.relevance.note
-      ? '<span class="badge cache">已过滤跨校串扰</span>' : '')
+      ? '<span class="badge cache" title="' + esc(data.relevance.note) + '">摘录已按所查学校名锚定取段</span>' : '')
 
   $('#tabs').innerHTML = DIMENSIONS.map((d) => {
     const dimObj = data.dimensions && data.dimensions[d.key]
@@ -385,8 +383,9 @@ function renderSchool(data, meta, preset) {
       if (dim.layers && dim.layers[k]) { layer = dim.layers[k]; break }
     }
     if (!layer || !layer.count) return ''
-    return '<div class="layer"><h4>' + label + '（按最后编辑时间 · ' + layer.count + ' 条）</h4>' +
-      layer.posts.map(postHtml).join('') + '</div>'
+    const layerPosts = dedupePosts(layer.posts)
+    return '<div class="layer"><h4>' + label + '（按最后编辑时间 · ' + layerPosts.length + ' 条）</h4>' +
+      layerPosts.map(postHtml).join('') + '</div>'
   }
   const comments = (dim.comments || []).length
     ? '<div class="comment-block"><div class="comment-label">平台精选，非按赞排序</div>' +
@@ -482,16 +481,10 @@ async function openCompare(a, b) {
     if (x.insufficient) {
       return '<div class="compare-dim"><strong>' + d.label + '</strong>：' + esc(x.note || '样本不足，不做对比') + '（当前 ' + n + ' 条）</div>'
     }
-    const claims = (side && Array.isArray(side.claims)) ? side.claims.slice(0, 2) : []
-    // 同一 claim 的引用按 url 去重，避免重复渲染
+    const claims = (side && Array.isArray(side.claims)) ? dedupeClaims(side.claims).slice(0, 2) : []
+    // 同一 claim 的引用按规范化链接去重，避免重复渲染
     const claimList = claims.map((c) => {
-      const seen = new Set()
-      const cits = (c.citations || []).filter((cit) => {
-        const k = cit.url || cit.id || ''
-        if (!k || seen.has(k)) return false
-        seen.add(k)
-        return true
-      })
+      const cits = dedupeCitations(c.citations || [])
       const href = cits.length ? safeUrl(cits[0].url) : ''
       return '<div class="compare-claim">· ' + esc(stripTags(c.text || '')) +
         (href

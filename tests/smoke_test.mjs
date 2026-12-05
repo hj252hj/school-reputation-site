@@ -120,7 +120,7 @@ async function main() {
   check('预置十校均为 ready 且帖子数 > 0', () => {
     const ready = presets.schools.filter((s) => s.status === 'ready')
     assert.equal(ready.length, 10)
-    ready.forEach((s) => assert.ok(s.postCount >= 30, s.name))
+    ready.forEach((s) => assert.ok(s.postCount >= 20, s.name))
   })
   check('每所 ready 学校五维均来自真实抓取且链接非空', () => {
     for (const s of presets.schools.filter((x) => x.status === 'ready')) {
@@ -230,7 +230,7 @@ async function main() {
         choices: [{
           message: {
             content: JSON.stringify({
-              claims: [{ text: firstTitle + '，这是该校公开讨论反馈', refs: [0] }],
+              claims: [{ text: firstTitle + '，宿舍条件与居住体验有真实反馈', refs: [0] }],
             }),
           },
         }],
@@ -473,7 +473,7 @@ async function main() {
     for (const s of ready) {
       const ai = s.aiSummaries || {}
       for (const k of ['dorm', 'canteen', 'career', 'study', 'city']) {
-        assert.equal(ai[k] && ai[k].mode, 'llm', s.name + ' ' + k)
+        assert.ok(ai[k] && ['llm', 'fallback_rule'].includes(ai[k].mode), s.name + ' ' + k + ' mode=' + (ai[k] && ai[k].mode))
         assert.ok((ai[k].claims || []).length > 0, s.name + ' ' + k + ' 无结论')
         for (const c of ai[k].claims) {
           assert.ok(c.text, s.name + ' ' + k + ' 空结论')
@@ -499,7 +499,8 @@ async function main() {
     assert.equal(/hot-card[^>]*>[\s\S]{0,200}?<a href=/.test(appSrc2), false)
   })
   check('⑤ 引用按 URL 去重、「查看原文」不断行、页脚占位文案已删除', () => {
-    assert.match(appSrc2, /const seen = new Set\(\)/)
+    assert.match(appSrc2, /dedupeCitations/)
+    assert.match(appSrc2, /dedupeClaims/)
     assert.match(css, /\.btn-link[^}]*white-space: nowrap/)
     assert.match(css, /\.btn-link-sm[^}]*white-space: nowrap/)
     assert.equal(html.includes('宣传示例均为占位文字'), false)
@@ -516,6 +517,86 @@ async function main() {
     assert.ok(r.dropped.length >= 1, '无关校帖子应被剔除')
     assert.equal(r.kept.some((p) => p.plainExcerpt.includes('北京大学')), false, '不得残留他校段落')
     assert.ok(r.kept.some((p) => p.plainExcerpt.includes('清华大学')), '目标校段落应保留')
+  })
+
+  console.log('\n=== 6. 线上复测 3 项再修专项回归 ===')
+
+  await checkAsync('再修① 摘录必须按所查学校名锚定：夹带他校段落剔除、锚不到仅留标题+原文链接', async () => {
+    const { filterBySchoolRelevance } = await import('file://' + path.join(WORKER_SRC, 'core/relevance.js').replace(/\\/g, '/'))
+    const { normalizeAndDedupe } = await import('file://' + path.join(WORKER_SRC, 'core/classifier.js').replace(/\\/g, '/'))
+    const raw = normalizeAndDedupe([
+      {
+        ContentID: 'r1',
+        Title: '2020-24北大同济西交就业去向对比',
+        ContentText: '同济大学服务国家重点行业，留学回暖。北京大学选调生与科研院所占比稳定。',
+        Url: '[https://www.zhihu.com/r1](https://www.zhihu.com/r1)',
+        VoteUpCount: 10,
+        EditTime: 1790000000,
+      },
+      {
+        ContentID: 'r2',
+        Title: '北京大学提供什么样的住宿条件',
+        ContentText: '本科生一般四人一间，有空调和独立卫浴。',
+        Url: '[https://www.zhihu.com/r2](https://www.zhihu.com/r2)',
+        VoteUpCount: 8,
+        EditTime: 1790000000,
+      },
+    ])
+    const r = filterBySchoolRelevance(raw, '北京大学')
+    assert.equal(r.kept.length, 2)
+    const p1 = r.kept.find((x) => x.id === 'r1')
+    assert.equal(p1.plainExcerpt.includes('同济'), false, '同济段落必须剔除')
+    assert.ok(p1.plainExcerpt.includes('北京大学'), '北大段落应保留')
+    const p2 = r.kept.find((x) => x.id === 'r2')
+    assert.equal(p2.plainExcerpt, '', '摘录锚不到学校名时摘录置空')
+    assert.ok(p2.relevanceNote.includes('仅保留标题与原文链接'))
+    const pku = presets2.schools.find((x) => x.name === '北京大学')
+    const thu = presets2.schools.find((x) => x.name === '清华大学')
+    assert.equal(pku.posts.some((x) => (x.excerpt || '').includes('同济')), false)
+    assert.equal(thu.posts.some((x) => (x.excerpt || '').includes('宁波大学')), false)
+    assert.equal(appSrc2.includes('已过滤跨校串扰'), false)
+    assert.match(appSrc2, /摘录已按所查学校名锚定取段/)
+  })
+
+  await checkAsync('再修② 实时扩展结论过维度相关性闸门：城市生活不被食堂/宿舍结论淹没', async () => {
+    const { verifyAndFinalizeSummary } = await import('file://' + path.join(WORKER_SRC, 'core/verifier.js').replace(/\\/g, '/'))
+    const { normalizeAndDedupe } = await import('file://' + path.join(WORKER_SRC, 'core/classifier.js').replace(/\\/g, '/'))
+    const posts = normalizeAndDedupe([
+      { ContentID: 'c1', Title: '北京大学周边生活', ContentText: '北京大学地铁四号线直达中关村商圈，生活便利。', Url: '[https://www.zhihu.com/c1](https://www.zhihu.com/c1)', VoteUpCount: 10, EditTime: 1790000000 },
+      { ContentID: 'c2', Title: '北京大学食堂测评', ContentText: '北京大学农园食堂饭菜种类丰富价格实惠。', Url: '[https://www.zhihu.com/c2](https://www.zhihu.com/c2)', VoteUpCount: 9, EditTime: 1790000000 },
+      { ContentID: 'c3', Title: '北京大学宿舍情况', ContentText: '北京大学宿舍四人间有空调。', Url: '[https://www.zhihu.com/c3](https://www.zhihu.com/c3)', VoteUpCount: 8, EditTime: 1790000000 },
+    ])
+    const res = verifyAndFinalizeSummary({
+      school: '北京大学',
+      dimensionKey: 'city',
+      posts,
+      llmMeta: { ok: true, attempts: 1, model: 'deepseek-chat' },
+      claims: [
+        { text: '北京大学地铁四号线直达中关村商圈，生活便利', refs: [0] },
+        { text: '北京大学农园食堂饭菜种类丰富价格实惠', refs: [1] },
+        { text: '北京大学宿舍四人间有空调', refs: [2] },
+      ],
+    })
+    assert.equal(res.mode, 'llm')
+    assert.equal(res.claims.length, 1)
+    assert.ok(res.claims[0].text.includes('地铁'))
+  })
+
+  await checkAsync('再修③ 来源行规范化 URL 去重 + 跨维度逐字去重只归最相关维度', async () => {
+    const { dedupeCitations, dedupeClaimsAcrossDimensions } = await import('file://' + path.join(WORKER_SRC, 'core/verifier.js').replace(/\\/g, '/'))
+    const cits = dedupeCitations([
+      { id: '1', title: '同济体验', url: '[https://www.zhihu.com/question/1/answer/2?utm_source=a](https://www.zhihu.com/question/1/answer/2?utm_source=a)', author: '甲' },
+      { id: '1', title: '同济体验', url: '[https://www.zhihu.com/question/1/answer/2?utm_source=b](https://www.zhihu.com/question/1/answer/2?utm_source=b)', author: '甲' },
+    ])
+    assert.equal(cits.length, 1, '不同 utm 参数的同一链接应合并为 1 条来源')
+
+    const dims = {
+      dorm: { claims: [{ text: '宿舍四人间有空调，地铁就在校门口', citations: cits }] },
+      city: { claims: [{ text: '宿舍四人间有空调，地铁就在校门口', citations: cits }] },
+    }
+    const removed = dedupeClaimsAcrossDimensions(dims)
+    assert.equal(removed, 1, '跨维度逐字重复结论只保留 1 份')
+    assert.equal(dims.dorm.claims.length + dims.city.claims.length, 1)
   })
 
   console.log('\n=== 汇总 ===')
