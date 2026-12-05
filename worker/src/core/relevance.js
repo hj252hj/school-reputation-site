@@ -54,9 +54,16 @@ export function schoolAliases(school) {
     if (stem.length >= 2) set.add(stem);
     if (stem.length >= 2) set.add(stem + "大");
   }
-  for (const extra of EXTRA_ALIASES[name] || []) set.add(extra);
-  // 过滤过短歧义词（< 3 字的中文简称容易撞词，如「中国」「北方」）
-  return Array.from(set).filter((a) => a === name || a.length >= 3 || /[a-zA-Z]/.test(a));
+  const EXPLICIT = new Set();
+  for (const extra of EXTRA_ALIASES[name] || []) {
+    set.add(extra);
+    EXPLICIT.add(extra); // 显式登记的简称（如「北大」「浙大」）不受长度门槛限制
+  }
+  // 规则派生的简称要求 >=3 字，避免「中国」「北方」这类过短歧义词误命中；
+  // 显式登记的简称即使只有 2 字也保留。
+  return Array.from(set).filter(
+    (a) => a === name || a.length >= 3 || /[a-zA-Z]/.test(a) || EXPLICIT.has(a)
+  );
 }
 
 /** 帖子正文里是否提到目标学校 */

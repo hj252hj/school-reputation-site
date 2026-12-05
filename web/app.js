@@ -185,7 +185,8 @@ function schoolAliases(name) {
   for (const a of extra[n] || []) out.add(a)
   const m = n.match(/^(.{2,6}?)(大学|学院)$/)
   if (m) out.add(m[1])
-  return Array.from(out).filter((a) => a === n || a.length >= 3)
+  // 显式简称（如「北大」「浙大」）即使只有 2 字也保留；规则派生的简称要求 >=3 字
+  return Array.from(out).filter((a) => a === n || a.length >= 3 || (extra[n] || []).includes(a))
 }
 
 /** 只保留含目标学校的正文句子（多校盘点帖防串扰） */
