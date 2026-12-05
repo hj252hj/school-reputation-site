@@ -1,0 +1,17 @@
+{
+  "name": "school-reputation-site",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "择校口碑站：静态前端 + 预置真实数据 + Cloudflare Worker 代理骨架",
+  "scripts": {
+    "presets": "python scripts/extract_presets.py",
+    "serve": "python -m http.server 8787 --directory web",
+    "dev:local": "node scripts/local_dev.mjs",
+    "dev": "wrangler dev --config worker/wrangler.toml --local",
+    "deploy": "wrangler deploy --config worker/wrangler.toml",
+    "test": "node tests/smoke_test.mjs",
+    "scan": "node tests/smoke_test.mjs --scan-only"
+  },
+  "license": "MIT"
+}

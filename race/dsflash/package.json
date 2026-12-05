@@ -1,0 +1,10 @@
+{
+  "name": "school-reputation-core-dsflash",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "择校口碑站核心模块（口碑归纳 / 五维聚合 / 防编造回链校验）—— 代码-DeepSeekFlash 赛马实现",
+  "scripts": {
+    "test": "node tests/run_tests.mjs"
+  }
+}

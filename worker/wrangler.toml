@@ -1,0 +1,12 @@
+name = "school-reputation-worker"
+main = "src/index.js"
+compatibility_date = "2026-12-01"
+
+# 上游密钥只通过 wrangler secret put / wrangler dev 的 .dev.vars 注入；
+# 本文件只放非敏感配置，绝不写入任何凭证值。
+
+[vars]
+ALLOWED_ORIGIN = "*"
+
+[observability]
+enabled = true

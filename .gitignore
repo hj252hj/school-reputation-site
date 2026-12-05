@@ -1,0 +1,13 @@
+# 依赖与产物
+node_modules/
+dist/
+*.sqlite3
+*.sqlite3-journal
+.DS_Store
+
+# 密钥与本地环境（绝不入库）
+.env
+.env.*
+!.env.example
+.dev.vars
+.dev.vars.*
