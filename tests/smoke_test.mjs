@@ -227,11 +227,17 @@ async function main() {
       const promptPosts = JSON.parse(m[1])
       const firstTitle = promptPosts[0].title
       const firstSentence = String(promptPosts[0].plainExcerpt || '').split(/[。！？]/)[0] || firstTitle
+      // 结论必须过维度闸门：复述原文中含宿舍关键词的分句，确保可回链且贴题
+      const dormSentence = String(promptPosts[0].plainExcerpt || '')
+        .split(/(?<=[。！？!?；;])/)
+        .map((s) => s.trim())
+        .find((s) => /宿舍|寝室|住宿|上床下桌|独卫|空调|热水|人间|宿管/.test(s))
+      const claimText = dormSentence ? firstTitle + '：' + dormSentence : firstTitle + '：宿舍'
       return new Response(JSON.stringify({
         choices: [{
           message: {
             content: JSON.stringify({
-              claims: [{ text: firstTitle + '：' + firstSentence, refs: [0] }],
+              claims: [{ text: claimText, refs: [0] }],
             }),
           },
         }],
@@ -530,15 +536,15 @@ async function main() {
         ContentID: 'r1',
         Title: '2020-24北大同济西交就业去向对比',
         ContentText: '同济大学服务国家重点行业，留学回暖。北京大学选调生与科研院所占比稳定。',
-        Url: '[https://www.zhihu.com/r1](https://www.zhihu.com/r1)',
+        Url: 'https://www.zhihu.com/r1',
         VoteUpCount: 10,
         EditTime: 1790000000,
       },
       {
         ContentID: 'r2',
         Title: '北京大学提供什么样的住宿条件',
-        ContentText: '本科生一般四人一间，有空调和独立卫浴。',
-        Url: '[https://www.zhihu.com/r2](https://www.zhihu.com/r2)',
+        ContentText: '清华大学宿舍很好。本科生一般四人一间，有空调和独立卫浴。',
+        Url: 'https://www.zhihu.com/r2',
         VoteUpCount: 8,
         EditTime: 1790000000,
       },
@@ -563,9 +569,9 @@ async function main() {
     const { verifyAndFinalizeSummary } = await import('file://' + path.join(WORKER_SRC, 'core/verifier.js').replace(/\\/g, '/'))
     const { normalizeAndDedupe } = await import('file://' + path.join(WORKER_SRC, 'core/classifier.js').replace(/\\/g, '/'))
     const posts = normalizeAndDedupe([
-      { ContentID: 'c1', Title: '北京大学周边生活', ContentText: '北京大学地铁四号线直达中关村商圈，生活便利。', Url: '[https://www.zhihu.com/c1](https://www.zhihu.com/c1)', VoteUpCount: 10, EditTime: 1790000000 },
-      { ContentID: 'c2', Title: '北京大学食堂测评', ContentText: '北京大学农园食堂饭菜种类丰富价格实惠。', Url: '[https://www.zhihu.com/c2](https://www.zhihu.com/c2)', VoteUpCount: 9, EditTime: 1790000000 },
-      { ContentID: 'c3', Title: '北京大学宿舍情况', ContentText: '北京大学宿舍四人间有空调。', Url: '[https://www.zhihu.com/c3](https://www.zhihu.com/c3)', VoteUpCount: 8, EditTime: 1790000000 },
+      { ContentID: 'c1', Title: '北京大学周边生活', ContentText: '北京大学地铁四号线直达中关村商圈，生活便利。', Url: 'https://www.zhihu.com/c1', VoteUpCount: 10, EditTime: 1790000000 },
+      { ContentID: 'c2', Title: '北京大学食堂测评', ContentText: '北京大学农园食堂饭菜种类丰富价格实惠。', Url: 'https://www.zhihu.com/c2', VoteUpCount: 9, EditTime: 1790000000 },
+      { ContentID: 'c3', Title: '北京大学宿舍情况', ContentText: '北京大学宿舍四人间有空调。', Url: 'https://www.zhihu.com/c3', VoteUpCount: 8, EditTime: 1790000000 },
     ])
     const res = verifyAndFinalizeSummary({
       school: '北京大学',
@@ -586,8 +592,8 @@ async function main() {
   await checkAsync('再修③ 来源行规范化 URL 去重 + 跨维度逐字去重只归最相关维度', async () => {
     const { dedupeCitations, dedupeClaimsAcrossDimensions } = await import('file://' + path.join(WORKER_SRC, 'core/verifier.js').replace(/\\/g, '/'))
     const cits = dedupeCitations([
-      { id: '1', title: '同济体验', url: '[https://www.zhihu.com/question/1/answer/2?utm_source=a](https://www.zhihu.com/question/1/answer/2?utm_source=a)', author: '甲' },
-      { id: '1', title: '同济体验', url: '[https://www.zhihu.com/question/1/answer/2?utm_source=b](https://www.zhihu.com/question/1/answer/2?utm_source=b)', author: '甲' },
+      { id: '1', title: '同济体验', url: 'https://www.zhihu.com/question/1/answer/2?utm_source=a', author: '甲' },
+      { id: '1', title: '同济体验', url: 'https://www.zhihu.com/question/1/answer/2?utm_source=b', author: '甲' },
     ])
     assert.equal(cits.length, 1, '不同 utm 参数的同一链接应合并为 1 条来源')
 
@@ -598,6 +604,61 @@ async function main() {
     const removed = dedupeClaimsAcrossDimensions(dims)
     assert.equal(removed, 1, '跨维度逐字重复结论只保留 1 份')
     assert.equal(dims.dorm.claims.length + dims.city.claims.length, 1)
+  })
+
+  console.log('\n=== 7. 通用化任意校查询：变体 / 双通道 / 三档降级 ===')
+  const { schoolQueryVariants, mergeItems, canonicalUrl } = await import('file://' + path.join(ROOT, 'worker/src/search.js').replace(/\\/g, '/'))
+  check('校名变体：全名 + 去后缀简称 + 常见别名', () => {
+    const v = schoolQueryVariants('南京邮电大学')
+    assert.ok(v.includes('南京邮电大学'))
+    assert.ok(v.includes('南京邮电'), v.join(','))
+  })
+  check('双通道合并去重：同一 ContentID / 不同 utm 的 URL 只留一条', () => {
+    const a = [{ ContentID: 'x', Url: 'https://www.zhihu.com/answer/1?utm_source=a' }]
+    const b = [{ ContentID: 'x', Url: 'https://www.zhihu.com/answer/1?utm_source=b' }]
+    assert.equal(mergeItems(a, b).length, 1)
+    assert.equal(canonicalUrl('https://www.zhihu.com/a/?utm_source=x'), 'https://www.zhihu.com/a')
+  })
+  await checkAsync('冷门校不整页空白：五维均有帖子或明确不足提示', async () => {
+    const { createWorker: CW } = await import('file://' + path.join(WORKER_SRC, 'index.js').replace(/\\/g, '/'))
+    const sparseFetch = async (url) => {
+      const q = new URL(url).searchParams.get('Query') || ''
+      const s = q.split(/\s+/)[0]
+      return new Response(JSON.stringify({ Code: 0, Data: { Items: [{
+        ContentID: 'p1', Title: s + ' 宿舍有空调', Url: 'https://www.zhihu.com/answer/1',
+        AuthorName: '知乎用户', VoteUpCount: 1, CommentCount: 0,
+        EditTime: Math.floor(Date.now() / 1000) - 86400, ContentText: s + ' 宿舍体验不错',
+      }] } }), { status: 200 })
+    }
+    const w = CW({
+      env: { ZHIHU_API_KEY: 'unit-test-placeholder' },
+      counter: createCounter(), cache: createCache({ caches: null }), fetchImpl: sparseFetch,
+    })
+    const r = await w.fetch(req('https://x.test/api/school?q=' + encodeURIComponent('阜阳师范大学')))
+    const body = await r.json()
+    assert.equal(body.ok, true)
+    assert.equal(Object.keys(body.dimensions).length, 5)
+    assert.equal(body.dimensions.dorm.count > 0, true)
+    assert.equal(body.dimensions.dorm.insufficientNote, '该维度公开讨论较少，已放宽收录口径')
+    assert.equal(body.dimensions.canteen.insufficientNote, '公开讨论不足，暂无可靠归纳')
+    assert.match(body.relevance.note, /放宽收录口径/)
+  })
+  await checkAsync('空结果自动切换通道重试一次（不循环）', async () => {
+    const calls = []
+    const switchFetch = async (url) => {
+      const u = new URL(url)
+      calls.push(u.pathname)
+      return new Response(JSON.stringify({ Code: 0, Data: { Items: [] } }), { status: 200 })
+    }
+    const w = createWorker({
+      env: { ZHIHU_API_KEY: 'unit-test-placeholder' },
+      counter: createCounter(), cache: createCache({ caches: null }), fetchImpl: switchFetch,
+    })
+    await w.fetch(req('https://x.test/api/school?q=' + encodeURIComponent('冷门测试学院')))
+    assert.ok(calls.includes('/api/v1/content/zhihu_search'))
+    assert.ok(calls.includes('/api/v1/content/global_search'))
+    // 每维最多 2 通道 × 2 主词 + 同义词兜底，无翻页、无死循环
+    assert.ok(calls.length < 30, '调用次数 ' + calls.length)
   })
 
   console.log('\n=== 汇总 ===')

@@ -171,10 +171,11 @@ const NOTE_TITLE_ONLY = "摘录无法锚定到所查学校，仅保留标题与�
  * @param {object[]} posts 已归一化的帖子
  * @param {string} school 目标学校
  */
-export function filterBySchoolRelevance(posts, school) {
+export function filterBySchoolRelevance(posts, school, options = {}) {
   const list = Array.isArray(posts) ? posts : [];
   const aliases = schoolAliases(school);
-  if (aliases.length === 0) return { kept: list, dropped: [], trimmed: 0, titleOnly: 0 };
+  if (aliases.length === 0) return { kept: list, dropped: [], trimmed: 0, titleOnly: 0, relaxed: false };
+  const relaxedMode = options && options.relaxed === true;
 
   const kept = [];
   const dropped = [];
@@ -190,6 +191,15 @@ export function filterBySchoolRelevance(posts, school) {
     // 标题与正文都没提到所查学校：整帖剔除
     if (!titleHas && !bodyHas) {
       dropped.push(p);
+      continue;
+    }
+
+    if (relaxedMode) {
+      // 第 2 档：公开讨论较少 —— 标题或正文含校名/简称即收，明示放宽口径，绝不跨校串扰。
+      kept.push({
+        ...p,
+        relevanceNote: '该维度公开讨论较少，已放宽收录口径：仅要求标题或正文含所查学校名/简称',
+      });
       continue;
     }
 
@@ -233,5 +243,18 @@ export function filterBySchoolRelevance(posts, school) {
     dropped.push(p);
   }
 
-  return { kept, dropped, trimmed, titleOnly };
+  return { kept, dropped, trimmed, titleOnly, relaxed: !!relaxedMode };
+}
+
+/**
+ * 三档过滤入口：
+ *   1) 严格锚定；
+ *   2) 严格后不足 min 条 → 放宽为「标题或正文含校名/简称即收」，并标注；
+ *   3) 放宽后仍不足 → 保留原结果，由上层标 insufficient / 前端提示「公开讨论不足」。
+ */
+export function filterWithFallback(posts, school, min = 3) {
+  const strict = filterBySchoolRelevance(posts, school)
+  if (strict.kept.length >= min) return { ...strict, tier: 'strict' }
+  const relaxed = filterBySchoolRelevance(posts, school, { relaxed: true })
+  return { ...relaxed, tier: relaxed.kept.length >= min ? 'relaxed' : 'insufficient' }
 }

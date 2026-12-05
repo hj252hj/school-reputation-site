@@ -27,7 +27,7 @@ import {
 } from "./verifier.js";
 import { normForCompare } from "./text.js";
 import { aggregateMentor } from "./mentor.js";
-import { filterBySchoolRelevance, schoolAliases } from "./relevance.js";
+import { filterBySchoolRelevance, filterWithFallback, schoolAliases } from "./relevance.js";
 
 export {
   DIMENSIONS,
@@ -42,6 +42,7 @@ export {
   verifyAndFinalizeSummary,
   aggregateMentor,
   filterBySchoolRelevance,
+  filterWithFallback,
   schoolAliases,
 };
 export { verifyClaim, buildFallbackClaims, firstSentence, pickRelevantSentence } from "./verifier.js";

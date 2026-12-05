@@ -318,7 +318,7 @@ function postHtml(p) {
 function claimsHtml(dim) {
   const claims = dedupeClaims(Array.isArray(dim.claims) ? dim.claims : [])
   if (dim.insufficient) {
-    return '<div class="insufficient">数据不足（少于 3 条），不做归纳，仅供缩小范围参考。</div>'
+    return '<div class="insufficient">公开讨论不足，暂无可靠归纳；请查看下方真实原文摘录。</div>'
   }
   const modeLabel = dim.mode === 'llm'
     ? 'AI 归纳（逐条已通过回链校验）'
@@ -354,12 +354,17 @@ function renderSchool(data, meta, preset) {
   $('#school-tips').innerHTML = sourceBadge(meta) +
     ' <span class="hint">统计口径：按最后编辑时间分层；VoteUpCount 主排序、CommentCount 次排序，0 赞冷门帖全量保留；当前展示「' +
     esc(currentDim.label) + '」维度。</span>'
+  const relNote = data && data.relevance && data.relevance.note
+  const relTier = data && data.relevance && data.relevance.tier
   $('#school-meta').innerHTML = sourceBadge(meta) +
     (meta && meta.degraded === 'quota' ? '<span class="badge cache">今日额度已用尽，展示缓存</span>' : '') +
     '<span class="badge ' + (preset && preset.status === 'ready' ? 'ready' : 'pending') + '">' +
     (preset && preset.status === 'ready' ? '含预置兜底' : '实时扩展') + '</span>' +
-    (data && data.relevance && data.relevance.note
-      ? '<span class="badge cache" title="' + esc(data.relevance.note) + '">摘录已按所查学校名锚定取段</span>' : '')
+    (relTier === 'relaxed'
+      ? '<span class="badge cache">该维度公开讨论较少，已放宽收录口径</span>'
+      : relTier === 'insufficient'
+        ? '<span class="badge pending">公开讨论不足，暂无可靠归纳</span>' : '') +
+    (relNote ? '<span class="badge cache" title="' + esc(relNote) + '">摘录已按所查学校名锚定取段</span>' : '')
 
   $('#tabs').innerHTML = DIMENSIONS.map((d) => {
     const dimObj = data.dimensions && data.dimensions[d.key]

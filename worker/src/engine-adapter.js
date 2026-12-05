@@ -7,6 +7,7 @@ import {
   classifyTimeLayer,
   normalizeAndDedupe,
   filterBySchoolRelevance,
+  filterWithFallback,
   aggregateMentor as coreAggregateMentor,
   buildCompareCard as coreBuildCompareCard,
 } from './core/index.js'
@@ -106,8 +107,12 @@ function adaptDimension(dim, fullPosts, nowSec) {
 export async function buildSchoolCard(input = {}) {
   const { school, rawPosts, posts, nowSec = Math.floor(Date.now() / 1000), llmConfig } = input
   const sourceItems = Array.isArray(rawPosts) ? rawPosts : Array.isArray(posts) ? posts : []
-  // 与 core 同一套跨校串扰过滤：多校盘点帖只保留与所查学校相关的段落，无关帖整条剔除
-  const relevance = filterBySchoolRelevance(normalizeAndDedupe(sourceItems), school)
+  // 分档过滤：先查是否需放宽（按维判定在下面），再以严格口径过滤
+  const strictCheck = filterWithFallback(normalizeAndDedupe(sourceItems), school)
+  const needRelax = strictCheck.tier !== 'strict'
+  const relevance = needRelax
+    ? { ...filterBySchoolRelevance(normalizeAndDedupe(sourceItems), school, { relaxed: true }), tier: 'relaxed' }
+    : { ...strictCheck, tier: 'strict' }
   const fullAgg = classifyAndAggregateSchool({ school, rawPosts: relevance.kept, nowSec })
   const coreCard = await coreBuildSchoolCard({
     school,
@@ -124,6 +129,14 @@ export async function buildSchoolCard(input = {}) {
     if (!d) continue
     const fullDimPosts = fullAgg.dimensions[coreKey] ? fullAgg.dimensions[coreKey].posts : d.posts
     dimensions[apiKey] = adaptDimension(d, fullDimPosts, nowSec)
+    // 分档提示：某维样本不足 3 条时如实标注「已放宽」，仍不足则标「公开讨论不足」
+    if (dimensions[apiKey].count > 0 && dimensions[apiKey].count < 3) {
+      dimensions[apiKey].insufficientNote = '该维度公开讨论较少，已放宽收录口径'
+      dimensions[apiKey].notice = '该维度公开讨论较少，已放宽收录口径'
+    } else if (dimensions[apiKey].count === 0) {
+      dimensions[apiKey].insufficientNote = '公开讨论不足，暂无可靠归纳'
+      dimensions[apiKey].notice = '公开讨论不足，暂无可靠归纳'
+    }
     if (d.mode === 'llm') anyLlm = true
     if (d.degraded === 'llm') anyDegraded = true
   }
@@ -139,6 +152,7 @@ export async function buildSchoolCard(input = {}) {
     llmDegraded: anyDegraded,
     engineMeta: coreCard.meta,
     relevance: {
+      tier: relevance.tier,
       dropped: relevance.dropped.length,
       trimmed: relevance.trimmed,
       titleOnly: relevance.titleOnly || 0,
@@ -154,7 +168,9 @@ function relevanceNote(r) {
   if (r.dropped.length) parts.push('剔除与所查学校无关的帖子 ' + r.dropped.length + ' 条')
   if (r.trimmed) parts.push('摘录截取为只含所查学校的句子 ' + r.trimmed + ' 条')
   if (r.titleOnly) parts.push('无法锚定到所查学校的摘录 ' + r.titleOnly + ' 条改为仅显示标题与原文链接')
-  return parts.length ? '摘录按所查学校名/别名锚定取段：' + parts.join('；') : ''
+  if (r.tier === 'relaxed') parts.push('该维度公开讨论较少，已放宽收录口径（仅要求标题或正文含所查学校名/简称）')
+  if (r.tier === 'insufficient') parts.push('公开讨论不足，暂无可靠归纳')
+  return parts.length ? parts.join('；') : ''
 }
 
 function toCoreCardShape(apiCard) {

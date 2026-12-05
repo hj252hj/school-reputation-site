@@ -8,9 +8,16 @@ import {
   aggregateMentor,
   buildCompareCard,
 } from './engine-adapter.js'
+import {
+  DIMENSION_QUERY_TERMS,
+  queryPlan,
+  mergeItems,
+  schoolQueryVariants,
+} from './search.js'
+import { schoolAliases } from './core/index.js'
 
 // 缓存版本号：口碑卡生成规则变更（摘录锚定/维度闸门等）时递增，使旧规则下的 24h 缓存立即失效
-const CACHE_VER = 'v3:'
+const CACHE_VER = 'v4:'
 
 function corsHeaders(env) {
   return {
@@ -86,10 +93,83 @@ export function createWorker(options = {}) {
     return !!(p && p.limit > 0 && p.count >= p.limit)
   }
 
-  async function fetchRawItems(query) {
-    const result = await zhihu.search(query, 10)
-    if (!result.ok) return result
-    return { ok: true, items: result.data.Items || [] }
+  // 双通道取数：站内为主，空结果或临时错误时切换全网通道重试一次。
+  // 401/403/429/配额耗尽 0 重试，绝不循环调用。
+  async function fetchChannel(query, channel) {
+    return channel === 'global'
+      ? zhihu.globalSearch(query, 10)
+      : zhihu.search(query, 10)
+  }
+
+  async function fetchRawItems(query, channel = 'zhihu') {
+    const r = await fetchChannel(query, channel)
+    if (!r.ok) return r
+    return { ok: true, items: r.data.Items || [] }
+  }
+
+  async function fetchWithRetry(query, channel = 'zhihu') {
+    const first = await fetchRawItems(query, channel)
+    if (first.ok && first.items.length) return { ...first, retried: false, switched: false }
+    // 配额/鉴权硬错误不重试
+    if (!first.ok && (first.quota || /UPSTREAM_401|UPSTREAM_403|UPSTREAM_429|BIZ_20001|BIZ_30001/.test(first.error && first.error.code))) {
+      return first
+    }
+    const alt = channel === 'zhihu' ? 'global' : 'zhihu'
+    const second = await fetchRawItems(query, alt)
+    if (second.ok) return { ...second, retried: true, switched: true }
+    // 两通道都失败：若首轮有空结果但无错误，如实返回空（上层走三档不足提示）
+    return first.ok ? { ...first, retried: true, switched: true } : second
+  }
+
+  /**
+   * 通用取帖子：多变体 × 维度词 × 双通道，合并去重。
+   * 每维先按主词搜；若该维累计不足 3 条，再补同义词与别名变体。
+   */
+  async function collectSchoolPosts(school) {
+    const aliases = schoolAliases(school)
+    const variants = schoolQueryVariants(school, aliases)
+    const primaryTerms = Object.values(DIMENSION_QUERY_TERMS).map((t) => t[0])
+    const calls = []
+    for (const term of primaryTerms) {
+      calls.push({ query: variants[0] + ' ' + term, channel: 'zhihu' })
+    }
+    const results = await Promise.all(calls.map((c) => fetchWithRetry(c.query, c.channel)))
+    const quotaErr = results.find((r) => !r.ok && r.quota)
+    if (quotaErr && results.every((r) => !r.ok || !r.items.length)) return { ok: false, error: quotaErr, items: [] }
+
+    const dimItems = {}
+    results.forEach((r, i) => {
+      if (r.ok) dimItems[primaryTerms[i]] = mergeItems(dimItems[primaryTerms[i]] || [], r.items)
+    })
+
+    // 某维不足 3 条 → 补同义词 + 别名变体（双通道）
+    const extra = []
+    const terms = Object.values(DIMENSION_QUERY_TERMS)
+    Object.keys(DIMENSION_QUERY_TERMS).forEach((dim, di) => {
+      const term = primaryTerms[di]
+      if ((dimItems[term] || []).length >= 3) return
+      for (const syn of terms[di].slice(1, 3)) {
+        extra.push({ dim, query: school + ' ' + syn, channel: 'zhihu' })
+        if (variants[1]) extra.push({ dim, query: variants[1] + ' ' + syn, channel: 'global' })
+      }
+    })
+    if (extra.length) {
+      // 硬上限 8 组（每组最多 2 通道），防止空结果场景下调用爆炸
+      const more = await Promise.all(extra.slice(0, 8).map((c) => fetchWithRetry(c.query, c.channel)))
+      more.forEach((r, i) => {
+        if (r.ok) {
+          const d = extra[i].dim
+          dimItems[d] = mergeItems(dimItems[d] || [], r.items)
+        }
+      })
+    }
+
+    return {
+      ok: results.some((r) => r.ok),
+      items: mergeItems(...Object.values(dimItems)),
+      retried: results.some((r) => r.retried),
+      switched: results.some((r) => r.switched),
+    }
   }
 
   async function withCache(key, kind, work, fallbackHint) {
@@ -164,27 +244,19 @@ export function createWorker(options = {}) {
   async function handleSchool(q) {
     const key = CACHE_VER + 'school:' + q
     return withCache(key, 'zhihuSearch', async () => {
-      const topics = ['宿舍', '食堂', '就业', '学习氛围', '城市生活']
-      const rawPosts = []
-      let firstError = null
-      for (const topic of topics) {
-        const r = await fetchRawItems(q + ' ' + topic)
-        if (!r.ok) {
-          if (r.quota) {
-            if (rawPosts.length === 0) return r
-            break
-          }
-          if (!firstError) firstError = r
-          continue
-        }
-        rawPosts.push(...r.items)
-      }
-      if (rawPosts.length === 0 && firstError) return firstError
+      const r = await collectSchoolPosts(q)
+      if (!r.ok) return r
       const card = await buildSchoolCard({
         school: q,
-        rawPosts,
+        rawPosts: r.items,
         llmConfig: getLlmConfig(),
       })
+      card.retrieval = {
+        variantsTried: schoolQueryVariants(q, schoolAliases(q)).length,
+        dualChannel: true,
+        retried: !!r.retried,
+        switchedChannel: !!r.switched,
+      }
       return { ok: true, value: card }
     }, 'presets.json')
   }
@@ -193,7 +265,7 @@ export function createWorker(options = {}) {
     const key = CACHE_VER + 'mentor:' + q + ':' + m
     return withCache(key, 'zhihuSearch', async () => {
       const mentorQuery = /导师|教授|老师/.test(m) ? (q + ' ' + m) : (q + ' ' + m + ' 导师')
-      const r = await fetchRawItems(mentorQuery)
+      const r = await fetchWithRetry(mentorQuery)
       if (!r.ok) return r
       return {
         ok: true,
@@ -235,7 +307,7 @@ export function createWorker(options = {}) {
   async function handleSearch(query) {
     const key = CACHE_VER + 'search:' + query
     return withCache(key, 'zhihuSearch', async () => {
-      const r = await fetchRawItems(query)
+      const r = await fetchWithRetry(query)
       if (!r.ok) return r
       const seen = new Set()
       const items = []
