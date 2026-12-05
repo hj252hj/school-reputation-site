@@ -13,6 +13,7 @@ import {
   DIMENSION_KEYS,
   MIN_POSTS_PER_DIMENSION,
   normalizePost,
+  normalizeAndDedupe,
   classifyAndAggregateSchool,
   classifyTimeLayer,
   comparePosts,
@@ -20,20 +21,25 @@ import {
 import { summarizeWithDeepSeek } from "./summarizer.js";
 import { verifyAndFinalizeSummary } from "./verifier.js";
 import { aggregateMentor } from "./mentor.js";
+import { filterBySchoolRelevance, schoolAliases } from "./relevance.js";
 
 export {
   DIMENSIONS,
   DIMENSION_KEYS,
   MIN_POSTS_PER_DIMENSION,
   normalizePost,
+  normalizeAndDedupe,
   classifyAndAggregateSchool,
   classifyTimeLayer,
   comparePosts,
   summarizeWithDeepSeek,
   verifyAndFinalizeSummary,
   aggregateMentor,
+  filterBySchoolRelevance,
+  schoolAliases,
 };
 export { verifyClaim, buildFallbackClaims, firstSentence, pickRelevantSentence } from "./verifier.js";
+export { mentionsSchool, isMultiSchoolRoundup, extractSchoolSentences } from "./relevance.js";
 export * as text from "./text.js";
 
 /**
@@ -120,7 +126,9 @@ export function resolveLlmConfig(llmConfig = {}) {
  */
 export async function buildSchoolCard({ school, rawPosts, nowSec = Math.floor(Date.now() / 1000), llmConfig } = {}) {
   const cfg = resolveLlmConfig(llmConfig);
-  const agg = classifyAndAggregateSchool({ school, rawPosts, nowSec });
+  // 跨校串扰过滤：多校盘点帖只保留与所查学校相关的段落，完全无关的帖子整条剔除
+  const relevance = filterBySchoolRelevance(normalizeAndDedupe(rawPosts), school);
+  const agg = classifyAndAggregateSchool({ school, rawPosts: relevance.kept, nowSec });
 
   const dimensions = {};
   for (const key of DIMENSION_KEYS) {
@@ -142,6 +150,11 @@ export async function buildSchoolCard({ school, rawPosts, nowSec = Math.floor(Da
       model: cfg.model,
       timeBasis: "按最后编辑时间分层",
       sortRule: "voteUp 降序 → commentCount 降序 → editTime 降序",
+      relevance: {
+        aliases: schoolAliases(school),
+        dropped: relevance.dropped.length,
+        trimmed: relevance.trimmed,
+      },
     },
   };
 }

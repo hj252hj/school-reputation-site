@@ -5,6 +5,8 @@ import {
   buildSchoolCard as coreBuildSchoolCard,
   classifyAndAggregateSchool,
   classifyTimeLayer,
+  normalizeAndDedupe,
+  filterBySchoolRelevance,
   aggregateMentor as coreAggregateMentor,
   buildCompareCard as coreBuildCompareCard,
 } from './core/index.js'
@@ -103,10 +105,12 @@ function adaptDimension(dim, fullPosts, nowSec) {
 export async function buildSchoolCard(input = {}) {
   const { school, rawPosts, posts, nowSec = Math.floor(Date.now() / 1000), llmConfig } = input
   const sourceItems = Array.isArray(rawPosts) ? rawPosts : Array.isArray(posts) ? posts : []
-  const fullAgg = classifyAndAggregateSchool({ school, rawPosts: sourceItems, nowSec })
+  // 与 core 同一套跨校串扰过滤：多校盘点帖只保留与所查学校相关的段落，无关帖整条剔除
+  const relevance = filterBySchoolRelevance(normalizeAndDedupe(sourceItems), school)
+  const fullAgg = classifyAndAggregateSchool({ school, rawPosts: relevance.kept, nowSec })
   const coreCard = await coreBuildSchoolCard({
     school,
-    rawPosts: sourceItems,
+    rawPosts: relevance.kept,
     nowSec,
     llmConfig,
   })
@@ -133,6 +137,13 @@ export async function buildSchoolCard(input = {}) {
     dataMode: anyLlm ? 'ai' : 'excerpt',
     llmDegraded: anyDegraded,
     engineMeta: coreCard.meta,
+    relevance: {
+      dropped: relevance.dropped.length,
+      trimmed: relevance.trimmed,
+      note: relevance.dropped.length || relevance.trimmed
+        ? '已过滤与所查学校无关的帖子；多校盘点帖仅保留与所查学校相关的段落'
+        : '',
+    },
   }
 }
 

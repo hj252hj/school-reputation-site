@@ -70,6 +70,8 @@ function makeFetch(log) {
       }
     }
     const q = u.searchParams.get('Query') || ''
+    // 相关性过滤要求帖子标题/正文命中目标学校；mock 按查询串里的校名注入
+    const school = q.split(/\s+/)[0] || ''
     if (/宿舍/.test(q)) {
       items.push(
         fakeItem(101, '宿舍条件实测：四人间上床下桌有空调', 'dorm', false),
@@ -93,10 +95,16 @@ function makeFetch(log) {
       fakeItem(108, '示例导师避雷，压榨学生延毕', 'dorm', false)
     )
     if (!items.length) items.push(fakeItem(100, '真实讨论', 'dorm', false))
+    // 让 mock 数据同时带上目标学校名，满足跨校串扰过滤的相关性要求
+    const schoolTagged = items.map((it) => ({
+      ...it,
+      Title: school + ' ' + it.Title,
+      ContentText: school + '，' + it.ContentText,
+    }))
     return {
       ok: true,
       status: 200,
-      json: async () => ({ Code: 0, Message: 'success', Data: { Items: items } }),
+      json: async () => ({ Code: 0, Message: 'success', Data: { Items: schoolTagged } }),
     }
   }
 }
@@ -426,6 +434,88 @@ async function main() {
       const s = fs.readFileSync(f, 'utf8')
       assert.equal(/from\s+['"]node:|require\s*\(\s*['"](fs|path|crypto|sqlite)/.test(s), false, f)
     }
+  })
+
+  console.log('\n=== 5. 线上点测反馈 6 项修复回归 ===')
+
+  const html = fs.readFileSync(path.join(ROOT, 'web/index.html'), 'utf8')
+  const appSrc2 = fs.readFileSync(path.join(ROOT, 'web/app.js'), 'utf8')
+  const css = fs.readFileSync(path.join(ROOT, 'web/styles.css'), 'utf8')
+  const presets2 = JSON.parse(fs.readFileSync(path.join(ROOT, 'web/data/presets.json'), 'utf8'))
+
+  check('① 导师页补搜索入口，结果页显示学校+姓名，声明只出现一次', () => {
+    assert.match(html, /id="mentor-school-input2"/)
+    assert.match(html, /id="mentor-input2"/)
+    assert.match(html, /id="mentor-search2"/)
+    assert.match(html, /id="mentor-head"/)
+    assert.match(appSrc2, /所查学校：/)
+    // #mentor-note 是唯一常驻声明；结果区不再输出第二份
+    assert.equal((html.match(/口碑推荐，非全面评价/g) || []).length, 1)
+    assert.equal(/id="mentor-result"[^>]*>[\s\S]{0,200}?notice/.test(html), false)
+  })
+  await checkAsync('① 导师相关性过滤：夏令营通知 / 其他学校导师帖 / 无关帖剔除', async () => {
+    const { aggregateMentor } = await import('file://' + path.join(WORKER_SRC, 'core/mentor.js').replace(/\\/g, '/'))
+    const raw = [
+      { ContentID: 'a1', Title: '清华大学 示例导师认真负责', ContentText: '清华大学示例导师耐心指导，强烈推荐', Url: 'https://www.zhihu.com/a1', AuthorName: '甲', VoteUpCount: 5, CommentCount: 1, EditTime: 1790000000 },
+      { ContentID: 'a2', Title: '清华大学 2026 保研夏令营招生通知', ContentText: '示例导师负责招生，报名方式见附件，推荐参加', Url: 'https://www.zhihu.com/a2', AuthorName: '乙', VoteUpCount: 5, CommentCount: 1, EditTime: 1790000000 },
+      { ContentID: 'a3', Title: '北京大学 示例导师人品好', ContentText: '北京大学示例导师耐心指导，值得推荐', Url: 'https://www.zhihu.com/a3', AuthorName: '丙', VoteUpCount: 5, CommentCount: 1, EditTime: 1790000000 },
+      { ContentID: 'a4', Title: '清华大学 选修课清单', ContentText: '清华大学课程作业不多，考试开卷', Url: 'https://www.zhihu.com/a4', AuthorName: '丁', VoteUpCount: 5, CommentCount: 1, EditTime: 1790000000 },
+    ]
+    const r = aggregateMentor({ school: '清华大学', mentor: '示例导师', rawPosts: raw })
+    assert.equal(r.count, 1)
+    assert.equal(r.items[0].url, 'https://www.zhihu.com/a1')
+    assert.ok(r.meta.excludedNonReview >= 1)
+    assert.ok(r.meta.excludedOtherSchool >= 1)
+  })
+  check('② 预置卡 10 校 × 5 维均有内置 AI 归纳且逐条带真实回链', () => {
+    const ready = presets2.schools.filter((s) => s.status === 'ready')
+    assert.equal(ready.length, 10)
+    for (const s of ready) {
+      const ai = s.aiSummaries || {}
+      for (const k of ['dorm', 'canteen', 'career', 'study', 'city']) {
+        assert.equal(ai[k] && ai[k].mode, 'llm', s.name + ' ' + k)
+        assert.ok((ai[k].claims || []).length > 0, s.name + ' ' + k + ' 无结论')
+        for (const c of ai[k].claims) {
+          assert.ok(c.text, s.name + ' ' + k + ' 空结论')
+          assert.ok(c.citations.length > 0 && c.citations.every((x) => /^https:\/\//.test(x.url)), s.name + ' ' + k + ' 缺回链')
+        }
+      }
+    }
+  })
+  check('② 前端按当前维度读取内置归纳，摘录随 Tab 切换', () => {
+    assert.match(appSrc2, /school\.aiSummaries && school\.aiSummaries\[d\.key\]/)
+    assert.match(appSrc2, /state\.dimension = btn\.dataset\.dim/)
+    assert.match(appSrc2, /esc\(currentDim\.label\)/)
+  })
+  check('③ 五维条数与对比页均有口径说明', () => {
+    assert.match(appSrc2, /同一帖可同时计入多个维度/)
+    assert.match(appSrc2, /与预置卡首页显示的「去重后总帖数」口径不同/)
+    assert.match(appSrc2, /COUNT_NOTE_COMPARE/)
+  })
+  check('④ 热榜标题点击改为站内检索，文案与行为一致', () => {
+    assert.match(html, /点击标题在站内检索相关讨论/)
+    assert.match(appSrc2, /openHotTopic/)
+    assert.match(appSrc2, /tryApi\('\/search', \{ query: q \}\)/)
+    assert.equal(/hot-card[^>]*>[\s\S]{0,200}?<a href=/.test(appSrc2), false)
+  })
+  check('⑤ 引用按 URL 去重、「查看原文」不断行、页脚占位文案已删除', () => {
+    assert.match(appSrc2, /const seen = new Set\(\)/)
+    assert.match(css, /\.btn-link[^}]*white-space: nowrap/)
+    assert.match(css, /\.btn-link-sm[^}]*white-space: nowrap/)
+    assert.equal(html.includes('宣传示例均为占位文字'), false)
+  })
+  await checkAsync('⑥ 跨校串扰：无关帖剔除、多校盘点帖仅保留相关段落', async () => {
+    const { filterBySchoolRelevance } = await import('file://' + path.join(WORKER_SRC, 'core/relevance.js').replace(/\\/g, '/'))
+    const { normalizeAndDedupe } = await import('file://' + path.join(WORKER_SRC, 'core/classifier.js').replace(/\\/g, '/'))
+    const raw = normalizeAndDedupe([
+      { ContentID: 'b1', Title: '清华大学宿舍体验', ContentText: '清华大学宿舍是四人间，有空调。', Url: 'https://www.zhihu.com/b1', VoteUpCount: 5, EditTime: 1790000000 },
+      { ContentID: 'b2', Title: '北京大学食堂测评', ContentText: '北京大学食堂饭菜便宜。', Url: 'https://www.zhihu.com/b2', VoteUpCount: 5, EditTime: 1790000000 },
+      { ContentID: 'b3', Title: '全国高校宿舍大盘点', ContentText: '北京大学宿舍是六人间。清华大学宿舍是四人间，有独立卫浴。', Url: 'https://www.zhihu.com/b3', VoteUpCount: 5, EditTime: 1790000000 },
+    ])
+    const r = filterBySchoolRelevance(raw, '清华大学')
+    assert.ok(r.dropped.length >= 1, '无关校帖子应被剔除')
+    assert.equal(r.kept.some((p) => p.plainExcerpt.includes('北京大学')), false, '不得残留他校段落')
+    assert.ok(r.kept.some((p) => p.plainExcerpt.includes('清华大学')), '目标校段落应保留')
   })
 
   console.log('\n=== 汇总 ===')

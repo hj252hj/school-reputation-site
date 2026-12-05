@@ -227,6 +227,37 @@ export function createWorker(options = {}) {
     }, 'hot.json')
   }
 
+  // 热榜议题站内检索：单条查询、Count=10、不翻页；结果只做归一化与去重，不编造内容。
+  // 使用独立计数上限（zhihuSearch 共 4000/天），24 小时缓存避免重复消耗。
+  async function handleSearch(query) {
+    const key = 'search:' + query
+    return withCache(key, 'zhihuSearch', async () => {
+      const r = await fetchRawItems(query)
+      if (!r.ok) return r
+      const seen = new Set()
+      const items = []
+      for (const it of r.items) {
+        if (!it || !it.Url) continue
+        const url = String(it.Url)
+        if (seen.has(url)) continue
+        seen.add(url)
+        items.push({
+          id: String(it.ContentID || ''),
+          title: String(it.Title || ''),
+          excerpt: String(it.ContentText || it.Headline || ''),
+          url,
+          author: String(it.AuthorName || '知乎用户'),
+          voteUp: Number(it.VoteUpCount || 0),
+          voteUpCount: Number(it.VoteUpCount || 0),
+          commentCount: Number(it.CommentCount || 0),
+          editTime: Number(it.EditTime || 0),
+          date: Number(it.EditTime || 0) ? new Date(Number(it.EditTime) * 1000).toISOString().slice(0, 10) : '',
+        })
+      }
+      return { ok: true, value: { query, items } }
+    }, 'hot.json')
+  }
+
   const respond = (body, status = 200) => json(body, status, env)
 
   return {
@@ -270,6 +301,12 @@ export function createWorker(options = {}) {
         }
         if (path === '/api/hot') {
           const r = await handleHot()
+          return respond({ ok: r.ok, ...r.value, meta: r.meta })
+        }
+        if (path === '/api/search') {
+          const q = (url.searchParams.get('query') || url.searchParams.get('q') || '').trim()
+          if (!q) return respond({ error: '缺少 query 参数' }, 400)
+          const r = await handleSearch(q)
           return respond({ ok: r.ok, ...r.value, meta: r.meta })
         }
         return respond({ error: 'Not Found' }, 404)

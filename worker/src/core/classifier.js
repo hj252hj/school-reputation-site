@@ -66,6 +66,26 @@ export function normalizePost(rawItem, source = "zhihu_search") {
   const raw = rawItem && typeof rawItem === "object" ? rawItem : {};
 
   // id 优先级：ContentID > Url 派生；都缺失时用内容哈希保证稳定
+  // 幂等：已归一化对象（来自相关性过滤等前置链路）直接补齐字段，不重新解析
+  if (rawItem && typeof rawItem === "object" && rawItem.__normalized === true) {
+    return {
+      id: String(rawItem.id || ""),
+      title: String(rawItem.title || ""),
+      excerpt: String(rawItem.excerpt || ""),
+      plainExcerpt: String(rawItem.plainExcerpt || ""),
+      url: String(rawItem.url || ""),
+      author: String(rawItem.author || DEFAULT_AUTHOR),
+      editTime: toInt(rawItem.editTime),
+      voteUp: toInt(rawItem.voteUp),
+      commentCount: toInt(rawItem.commentCount),
+      featuredComments: Array.isArray(rawItem.featuredComments) ? rawItem.featuredComments : [],
+      commentNote: String(rawItem.commentNote || ""),
+      source: String(rawItem.source || source),
+      relevanceNote: String(rawItem.relevanceNote || ""),
+      __normalized: true,
+    };
+  }
+
   const contentId = raw.ContentID != null ? String(raw.ContentID) : "";
   const url = typeof raw.Url === "string" ? raw.Url.trim() : "";
   const id = contentId || (url ? "url:" + simpleHash(url) : "h:" + simpleHash(JSON.stringify(raw).slice(0, 200)));
@@ -103,6 +123,7 @@ export function normalizePost(rawItem, source = "zhihu_search") {
     featuredComments,
     commentNote: featuredComments.length > 0 ? COMMENT_NOTE_FEATURED : "",
     source,
+    __normalized: true,
   };
 }
 

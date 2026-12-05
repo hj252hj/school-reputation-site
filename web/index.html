@@ -68,7 +68,7 @@
 
       <div class="section-head">
         <h3>知乎热榜议题</h3>
-        <span class="hint">点击标题可检索相关讨论 · 失败时展示预置快照</span>
+        <span class="hint">点击标题在站内检索相关讨论 · 失败时展示预置快照</span>
       </div>
       <div id="hot-list" class="hot-grid"></div>
     </section>
@@ -82,8 +82,14 @@
     </section>
 
     <section id="mentor" class="view">
-      <div class="crumb"><a href="#home" data-view="home">返回首页</a> / 导师参考</div>
-      <div class="notice">口碑推荐，非全面评价 · 仅收录公开正面讨论，未收录不代表负面</div>
+      <div class="crumb"><a href="#home" data-view="home">返回首页</a> / <span id="mentor-crumb">导师参考</span></div>
+      <div class="compare-form mentor-form">
+        <input id="mentor-school-input2" type="search" placeholder="输入高校名称，如：某师范院校" aria-label="导师所属高校">
+        <input id="mentor-input2" type="search" placeholder="输入导师姓名，如：示例导师" aria-label="搜索导师">
+        <button id="mentor-search2" class="primary">查导师</button>
+      </div>
+      <div id="mentor-head" class="mentor-head"></div>
+      <div id="mentor-note" class="notice">口碑推荐，非全面评价 · 仅收录公开正面讨论，未收录不代表负面</div>
       <div id="mentor-result" class="content"></div>
     </section>
 
@@ -102,7 +108,7 @@
   <footer class="site-footer">
     <div class="wrap">
       <p>本站仅整理互联网上已公开的讨论，不代替你做决定，也不对任何学校或老师作评价。</p>
-      <p>宣传示例均为占位文字；检索结果与原文链接由用户主动触发后呈现。来源标注：预置数据 / 24小时缓存 / 实时查询 / 原文摘录 / 额度用尽返缓存。</p>
+      <p>来源标注：预置数据 / 24小时缓存 / 实时查询 / 原文摘录 / 额度用尽返缓存。</p>
     </div>
   </footer>
 
