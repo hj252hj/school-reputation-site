@@ -2,7 +2,7 @@
 // 背景：Worker 内存计数器在每个 isolate 各存一份，线上实测同一时刻能读到 13/5 与 0/0 交替，
 // 多实例会把每日上限成倍放大，无法做到「超了就停、不超支」。
 import { beijingDay } from './utils.js'
-import { LIMITS } from './counter.js'
+import { LIMITS, limitFor } from './counter.js'
 
 const STATE_KEY = 'quota'
 
@@ -38,7 +38,7 @@ export class QuotaDurableObject {
     const op = url.searchParams.get('op') || ''
     const kind = url.searchParams.get('kind') || ''
     const rec = await this.load()
-    const limit = LIMITS[kind] || 0
+    const limit = limitFor(kind)
 
     if (op === 'take') {
       const cur = Number(rec.counts[kind] || 0)
@@ -83,7 +83,7 @@ export class QuotaDurableObject {
     if (op === 'snapshot') {
       const out = {}
       for (const k of Object.keys(LIMITS)) {
-        out[k] = { day: rec.day, count: Number(rec.counts[k] || 0), limit: LIMITS[k] }
+        out[k] = { day: rec.day, count: Number(rec.counts[k] || 0), limit: limitFor(k) }
       }
       return json(out)
     }

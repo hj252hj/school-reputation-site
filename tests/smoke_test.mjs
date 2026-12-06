@@ -262,7 +262,9 @@ async function main() {
     let llmCalls = 0
     const countingLlm = async () => { llmCalls += 1; return new Response('{}', { status: 200 }) }
     const c = createCounter()
-    for (let i = 0; i < 60; i += 1) c.take('deepseek')
+    // 打满当日上限（按 LIMITS.deepseek，随成本调整而变）
+    const { LIMITS } = await import('file://' + path.join(WORKER_SRC, 'counter.js').replace(/\\/g, '/'))
+    for (let i = 0; i < LIMITS.deepseek; i += 1) c.take('deepseek')
     const wCap = createWorker({
       env: { ZHIHU_API_KEY: 'unit-test-placeholder-not-a-secret', DEEPSEEK_API_KEY: 'ds-unit-test-token' },
       counter: c,
@@ -288,9 +290,11 @@ async function main() {
       assert.equal(d.notice, '以下为原文摘录，未经 AI 归纳', '降级提示固定')
     }
   })
-  await checkAsync('DeepSeek 上限为 60，单校查询消耗次数等于充足维度数', async () => {
+  await checkAsync('DeepSeek 上限按每天消费 5 元折算（600 次），单校消耗等于充足维度数', async () => {
     const c = createCounter()
-    assert.equal(c.peek('deepseek').limit, 60)
+    // 5 元 ÷ 最坏单价 ¥0.00816/次 ≈ 612，取 600 留余量
+    assert.equal(c.peek('deepseek').limit, 600)
+    assert.ok(c.peek('deepseek').limit * 0.00816 <= 5, '600 次成本必须不超过 5 元')
     const countingLlm = async () => new Response(JSON.stringify({
       choices: [{ message: { content: JSON.stringify({ claims: [] }) } }],
     }), { status: 200 })
@@ -950,7 +954,7 @@ async function main() {
     const clientB = createQuotaCounter(namespace)
 
     const limit = LIMITS.deepseek
-    assert.equal(limit, 60, 'DeepSeek 上限应为 60')
+    assert.equal(limit, 600, 'DeepSeek 上限应为 600（每天 5 元折算）')
 
     // A 打满全部额度
     for (let i = 0; i < limit; i++) {

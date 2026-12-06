@@ -9,7 +9,14 @@ import { beijingDay } from './utils.js'
 export const LIMITS = {
   zhihuSearch: 4000, // 知乎搜索/天（控制台 5000，留 1000 余量）
   hotList: 80, // 热榜/天（控制台 100，留 20 余量）
-  deepseek: 60, // DeepSeek 归纳/天（成本闸门，48 小时总花费控制在几元内）
+  // DeepSeek 归纳/天：按「每天消费上限 5 元」折算。
+  // DEVLOG 实测最坏单价 ¥0.00816/次（10 次 ¥0.0816），5 ÷ 0.00816 ≈ 612 次，取 600 留余量。
+  deepseek: 600,
+}
+
+/** 取某类额度的每日上限（集中一处，方便按成本调整） */
+export function limitFor(kind) {
+  return LIMITS[kind] || 0
 }
 
 export function createCounter() {
@@ -27,7 +34,7 @@ export function createCounter() {
   }
   return {
     take(kind) {
-      const limit = LIMITS[kind] || 0
+      const limit = limitFor(kind)
       const b = bucket(kind)
       if (b.count >= limit) return false
       b.count += 1
@@ -38,11 +45,11 @@ export function createCounter() {
       const b = bucket(kind)
       const back = Math.min(Math.max(0, Number(n) || 0), b.count)
       b.count -= back
-      return { ok: true, refunded: back, count: b.count, limit: LIMITS[kind] || 0 }
+      return { ok: true, refunded: back, count: b.count, limit: limitFor(kind) }
     },
     peek(kind) {
       const b = bucket(kind)
-      return { day: beijingDay(), count: b.count, limit: LIMITS[kind] || 0 }
+      return { day: beijingDay(), count: b.count, limit: limitFor(kind) }
     },
     // /api/status 脱敏快照：只有计数与配置布尔值，绝无密钥或片段
     snapshot() {
