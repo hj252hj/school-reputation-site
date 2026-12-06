@@ -151,7 +151,8 @@ async function openSchool(name) {
   $('#school-tips').textContent = '正在加载…'
   $('#school-content').innerHTML = ''
 
-  const preset = ((state.presets && state.presets.schools) || []).find((s) => s.name === name)
+  const findPreset = (n) => ((state.presets && state.presets.schools) || []).find((s) => s.name === n)
+  const preset = findPreset(name)
   const presetCard = preset && preset.status === 'ready' ? convertPreset(preset) : null
   // 首屏零等待：若存在预置真实数据，先即时渲染，再异步尝试拉取 Worker 实时/缓存结果
   if (presetCard) {
@@ -159,13 +160,18 @@ async function openSchool(name) {
   }
 
   const live = await tryApi('/school', { q: name })
+  if (state.school !== name || state.hotTopic) return
   if (live && live.dimensions && Object.keys(live.dimensions).length) {
+    // Worker 把简称归一成全称后，预置匹配也必须按全称来；否则「安师大」这类简称
+    // 匹配不到名为「安徽师范大学」的预置，只剩 Worker 实时结果，丢掉预置兜底与 AI 归纳。
+    const norm = live.queryNormalization || {}
+    const normPreset = norm.fullName && norm.fullName !== name ? findPreset(norm.fullName) : null
+    const baseCard = normPreset && normPreset.status === 'ready' ? convertPreset(normPreset) : presetCard
+    const basePreset = normPreset && normPreset.status === 'ready' ? normPreset : preset
     // 任一维度取「预置 + 实时去重」后的全集，条数不得少于预置；AI 归纳 claims 也取并集
-    const merged = presetCard ? mergeSchoolCards(presetCard, live) : live
-    if (live.queryNormalization && live.queryNormalization.normalized) {
-      state.queryNormalization = live.queryNormalization
-    }
-    if (state.school === name && !state.hotTopic) renderSchool(merged, live.meta, preset)
+    const merged = mergeSchoolCards(baseCard, live)
+    state.queryNormalization = norm
+    renderSchool(merged, live.meta, basePreset)
   } else if (!preset || preset.status !== 'ready') {
     $('#school-tips').textContent = '该校暂无预置真实数据，实时查询暂不可用。请稍后再试；本站不会编造内容。'
   }
