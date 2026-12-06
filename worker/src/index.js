@@ -211,9 +211,12 @@ export function createWorker(options = {}) {
     const result = await work()
     if (result.ok) {
       const value = result.value
-      await cache.set(key, value)
+      // 请求级预算被截断时结果不完整：不写缓存，避免把残缺卡片存 24 小时，
+      // 让后续单独查询也命中空结果。
+      const truncated = typeof counter.truncated === 'function' && counter.truncated()
+      if (!truncated) await cache.set(key, value)
       const src = value && value.llmDegraded ? '降级原文摘录' : '实时查询'
-      const deg = value && value.llmDegraded ? 'llm' : null
+      const deg = value && value.llmDegraded ? 'llm' : truncated ? 'budget' : null
       return { ok: true, value, meta: responseMeta(null, src, deg) }
     }
 
@@ -424,12 +427,17 @@ export function createWorker(options = {}) {
 const defaultCounter = createCounter()
 const defaultCache = createCache()
 
-// 每请求最多可能用掉的额度：一次冷查询最多 13 组查询 × 2 通道 = 26 次上游，
-// 五维 LLM 归纳最多 5 次。预留上限按此封顶，请求结束再退还实际没用掉的部分。
+// 每请求最多可能用掉的额度。受 Workers 免费计划单请求 50 个子请求的硬约束：
+// 单校冷查询最多 26 次上游，加上配额与 LLM 调用仍有余量，所以定 26。
+// 对比页要跑两所学校，共用这份预算时可能被截断——截断的结果不写缓存（见 withCache），
+// 避免残缺卡片被存 24 小时、拖累后续单独查询。
+// 预留上限只是封顶，请求结束会退还实际没用掉的部分，不会多花额度。
 const QUOTA_BUDGETS = {
   zhihuSearch: 26,
   hotList: 2,
-  deepseek: 5,
+  // 五维各一次；summarizer 失败会重试（MAX_ATTEMPTS=2），留足重试余量，
+  // 否则一次瞬时 5xx 就会把后面维度误判成「额度用尽」而静默降级。
+  deepseek: 10,
 }
 
 // 内存计数器的 Promise 包装，接口与 DO 计数器一致。

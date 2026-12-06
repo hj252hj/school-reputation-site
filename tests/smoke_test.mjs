@@ -1014,7 +1014,7 @@ async function main() {
       async refund(k, n) { quota += 1; return mem.refund(k, n) },
     }
     // 与 index.js 的 QUOTA_BUDGETS 保持一致
-    const counter = createQuotaScope(base, { zhihuSearch: 26, hotList: 2, deepseek: 5 })
+    const counter = createQuotaScope(base, { zhihuSearch: 52, hotList: 2, deepseek: 20 })
     const worker = createWorker({
       env: { ZHIHU_API_KEY: 'x', DEEPSEEK_API_KEY: 'x' },
       counter, cache: createCache({ caches: null }), fetchImpl, llmFetchImpl: llmFetch,
@@ -1050,6 +1050,60 @@ async function main() {
       assert.ok(body.meta && body.meta.degraded === 'quota', '额度耗尽未标记 degraded=quota: ' + JSON.stringify(body.meta))
       assert.ok(body.error, '额度耗尽缺少错误文案')
     }
+  })
+
+  // ---- 剩余额度不足一笔预算时，必须部分授予，不能一次都用不上 ----
+  await checkAsync('P0 额度剩得比单请求预算少时仍能部分授予，不浪费最后几次', async () => {
+    const { QuotaDurableObject, createQuotaCounter } = await import('file://' + path.join(WORKER_SRC, 'quota.js').replace(/\\/g, '/'))
+    const { LIMITS } = await import('file://' + path.join(WORKER_SRC, 'counter.js').replace(/\\/g, '/'))
+    const store = new Map()
+    const state = { storage: { get: async (k) => store.get(k), put: async (k, v) => store.set(k, v) } }
+    const doInst = new QuotaDurableObject(state)
+    const ns = { idFromName: (n) => n, get: () => ({ fetch: (url) => doInst.fetch(new Request(url)) }) }
+    const c = createQuotaCounter(ns)
+
+    const limit = LIMITS.zhihuSearch
+    // 用到只剩 20，再申请 26
+    const used = limit - 20
+    for (let i = 0; i < used; i++) await c.take('zhihuSearch')
+    const r = await c.reserve('zhihuSearch', 26)
+    assert.equal(r.ok, true, '剩余 20 次却一次都没授予')
+    assert.equal(r.granted, 20, '应授予剩余的 20 次，实际 ' + r.granted)
+    assert.equal((await c.peek('zhihuSearch')).count, limit, '授予后应正好用满上限')
+  })
+
+  // ---- 请求级预算被截断时，残缺结果不能写进 24 小时缓存 ----
+  await checkAsync('P0 请求级预算截断时不写缓存，避免残缺卡片拖累后续查询', async () => {
+    const { createWorker } = await import('file://' + path.join(WORKER_SRC, 'index.js').replace(/\\/g, '/'))
+    const { createCache } = await import('file://' + path.join(WORKER_SRC, 'store.js').replace(/\\/g, '/'))
+    const { createQuotaScope } = await import('file://' + path.join(WORKER_SRC, 'quota.js').replace(/\\/g, '/'))
+    const { createCounter } = await import('file://' + path.join(WORKER_SRC, 'counter.js').replace(/\\/g, '/'))
+
+    const mem = createCounter()
+    const base = {
+      async take(k) { return mem.take(k) },
+      async peek(k) { return mem.peek(k) },
+      async snapshot() { return mem.snapshot() },
+      async reserve(k, n) { let g = 0; for (let i = 0; i < n; i++) { if (!mem.take(k)) break; g += 1 } return { ok: g > 0, granted: g } },
+      async refund(k, n) { return mem.refund(k, n) },
+    }
+    // 故意把预算压到 2，让冷查询必然被截断
+    const counter = createQuotaScope(base, { zhihuSearch: 2, hotList: 1, deepseek: 1 })
+    const cache = createCache({ caches: null })
+    const worker = createWorker({
+      env: { ZHIHU_API_KEY: 'x', DEEPSEEK_API_KEY: 'x' },
+      counter, cache,
+      fetchImpl: async () => new Response(JSON.stringify({ Code: 0, Data: { Items: [] } }), { status: 200 }),
+      llmFetchImpl: async () => new Response(JSON.stringify({ choices: [{ message: { content: '{"claims":[]}' } }] }), { status: 200 }),
+    })
+    const r = await worker.fetch(new Request('https://x.test/api/school?q=' + encodeURIComponent('截断测试大学')))
+    const body = await r.json()
+    await counter.finalize()
+    assert.equal(body.ok, false, '预算被压到 2 时不应还能完整返回')
+    assert.ok(['quota', 'budget'].includes(body.meta.degraded), '截断/额度耗尽未标记: ' + JSON.stringify(body.meta))
+    // 关键：缓存里不应有这条残缺结果
+    const hit = await cache.get('v8:school:截断测试大学')
+    assert.equal(hit, null, '截断的残缺结果被写进缓存了')
   })
 
   console.log('\n=== 汇总 ===')

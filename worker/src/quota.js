@@ -51,17 +51,20 @@ export class QuotaDurableObject {
       return json({ ok: true, count: rec.counts[kind], limit, day: rec.day })
     }
 
-    // 一次预留 n 次额度：够则整笔扣减并放行，不够则一分不扣、返回 ok:false。
-    // 这样一次请求只调一次 DO，不会因为逐次 take 把子请求数推过免费计划上限。
+    // 一次预留 n 次额度：够则整笔扣减，不够则按剩余部分授予（部分授予）。
+    // 必须允许部分授予，否则额度快用完时（剩余 < 单请求预算）会一次都用不上，
+    // 白白浪费最后那几次调用。
     if (op === 'reserve') {
       const n = Math.max(0, Number(url.searchParams.get('n') || 0))
       const cur = Number(rec.counts[kind] || 0)
-      if (limit <= 0 || cur + n > limit) {
+      const left = Math.max(0, limit - cur)
+      const granted = Math.min(n, left)
+      if (limit <= 0 || granted <= 0) {
         return json({ ok: false, count: cur, limit, day: rec.day, granted: 0 })
       }
-      rec.counts[kind] = cur + n
+      rec.counts[kind] = cur + granted
       await this.state.storage.put(STATE_KEY, rec)
-      return json({ ok: true, count: rec.counts[kind], limit, day: rec.day, granted: n })
+      return json({ ok: true, count: rec.counts[kind], limit, day: rec.day, granted })
     }
 
     // 退还没真正用掉的预留额度，保证计数与真实调用一致
@@ -171,7 +174,7 @@ export function createQuotaScope(base, budgets = {}) {
     if (!budget) return null
     const p = (async () => {
       const r = await base.reserve(kind, budget)
-      const pool = { left: r && r.ok ? Number(r.granted || 0) : 0 }
+      const pool = { left: r && r.ok ? Number(r.granted || 0) : 0, truncated: false }
       pools.set(kind, pool)
       pending.delete(kind)
       return pool
@@ -185,7 +188,10 @@ export function createQuotaScope(base, budgets = {}) {
       const pool = await ensure(kind)
       // 没给这类配预算：直接问底层（保持原有语义）
       if (!pool) return base.take(kind)
-      if (pool.left <= 0) return false
+      if (pool.left <= 0) {
+        pool.truncated = true
+        return false
+      }
       pool.left -= 1
       return true
     },
@@ -194,6 +200,11 @@ export function createQuotaScope(base, budgets = {}) {
     },
     snapshot() {
       return base.snapshot()
+    },
+    // 本请求是否曾因「请求级预算不足」被截断（区别于当日总额度真的用尽）。
+    // 被截断的结果不完整，不能当成完整卡片缓存 24 小时。
+    truncated() {
+      return [...pools.values()].some((p) => p.truncated === true)
     },
     // 请求结束：把每类没用掉的预留额度还回去，保证计数与真实调用一致
     async finalize() {
