@@ -3,7 +3,8 @@ import { beijingDay } from './utils.js'
 // 当日调用计数：北京时间 UTC+8 日界，跨日自动清零。
 // 上限按知乎开放平台控制台实测额度（搜索 5000/天、热榜 100/天）留余量下调，
 // 不设循环调用；DeepSeek 归纳按成本闸门单独限制。
-// 说明：计数保存在单个 Worker 实例内存中，属于保守的本地护栏（实例冷启动会归零），
+// 说明：生产环境默认走 Durable Object 强一致计数（quota.js），本文件的内存计数器
+// 只作两种用途——本地测试，以及 DO 调用故障时的降级兜底（按 isolate 计，不完美但仍有上限）。
 // 真正的额度兜底仍由知乎开放平台与 24 小时缓存承担。
 export const LIMITS = {
   zhihuSearch: 4000, // 知乎搜索/天（控制台 5000，留 1000 余量）
@@ -31,6 +32,13 @@ export function createCounter() {
       if (b.count >= limit) return false
       b.count += 1
       return true
+    },
+    // 退还未使用的预留额度（请求级作用域预留后没花完的部分）
+    refund(kind, n) {
+      const b = bucket(kind)
+      const back = Math.min(Math.max(0, Number(n) || 0), b.count)
+      b.count -= back
+      return { ok: true, refunded: back, count: b.count, limit: LIMITS[kind] || 0 }
     },
     peek(kind) {
       const b = bucket(kind)

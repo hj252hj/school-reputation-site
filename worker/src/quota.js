@@ -51,6 +51,28 @@ export class QuotaDurableObject {
       return json({ ok: true, count: rec.counts[kind], limit, day: rec.day })
     }
 
+    // 一次预留 n 次额度：够则整笔扣减并放行，不够则一分不扣、返回 ok:false。
+    // 这样一次请求只调一次 DO，不会因为逐次 take 把子请求数推过免费计划上限。
+    if (op === 'reserve') {
+      const n = Math.max(0, Number(url.searchParams.get('n') || 0))
+      const cur = Number(rec.counts[kind] || 0)
+      if (limit <= 0 || cur + n > limit) {
+        return json({ ok: false, count: cur, limit, day: rec.day, granted: 0 })
+      }
+      rec.counts[kind] = cur + n
+      await this.state.storage.put(STATE_KEY, rec)
+      return json({ ok: true, count: rec.counts[kind], limit, day: rec.day, granted: n })
+    }
+
+    // 退还没真正用掉的预留额度，保证计数与真实调用一致
+    if (op === 'refund') {
+      const n = Math.max(0, Number(url.searchParams.get('n') || 0))
+      const cur = Number(rec.counts[kind] || 0)
+      rec.counts[kind] = Math.max(0, cur - n)
+      await this.state.storage.put(STATE_KEY, rec)
+      return json({ ok: true, count: rec.counts[kind], limit, day: rec.day, refunded: Math.min(n, cur) })
+    }
+
     if (op === 'peek') {
       return json({ count: Number(rec.counts[kind] || 0), limit, day: rec.day })
     }
@@ -79,10 +101,10 @@ export function createQuotaCounter(namespace, options = {}) {
   const fallback = options.fallback || null
   const onError = options.onError || ((err) => console.warn('[quota] durable object 调用失败，降级内存计数：', err && err.message))
 
-  const call = async (op, kind) => {
+  const call = async (op, kind, extra = '') => {
     try {
       const stub = namespace.get(namespace.idFromName('global'))
-      const qs = '?op=' + encodeURIComponent(op) + (kind ? '&kind=' + encodeURIComponent(kind) : '')
+      const qs = '?op=' + encodeURIComponent(op) + (kind ? '&kind=' + encodeURIComponent(kind) : '') + extra
       const res = await stub.fetch('https://quota/' + qs)
       if (!res || !res.ok) throw new Error('quota upstream status ' + (res && res.status))
       return await res.json()
@@ -111,6 +133,76 @@ export function createQuotaCounter(namespace, options = {}) {
       if (r) return r
       if (fallback && typeof fallback.snapshot === 'function') return fallback.snapshot()
       return {}
+    },
+    // 一次性预留 n 次额度（一次请求只调一次 DO）
+    async reserve(kind, n) {
+      const r = await call('reserve', kind, '&n=' + encodeURIComponent(n))
+      if (r) return r
+      if (fallback && typeof fallback.reserve === 'function') return fallback.reserve(kind, n)
+      return { ok: false, granted: 0 }
+    },    // 退还未使用的预留额度
+    async refund(kind, n) {
+      const r = await call('refund', kind, '&n=' + encodeURIComponent(n))
+      if (r) return r
+      if (fallback && typeof fallback.refund === 'function') return fallback.refund(kind, n)
+      return { ok: false }
+    },
+  }
+}
+
+/**
+ * 请求级配额作用域：把「每次调用打一次 DO」压成「每请求每类一次预留 + 一次退款」。
+ *
+ * 原因：Workers 免费计划单请求最多 50 个子请求。冷门校一次查询最多 26 次上游，
+ * 若每次上游再各打一次 DO，合计 53 次会直接 500。改成本地池扣减后，
+ * 一次冷查询只多 2~4 次 DO 调用，稳稳在 50 以内。
+ *
+ * 用法：每次请求新建一个作用域，用完调用 finalize() 退还未使用的额度。
+ * 首次 take 才真正预留，缓存命中与 /api/status 一次 DO 都不打。
+ */
+export function createQuotaScope(base, budgets = {}) {
+  const pools = new Map() // kind -> { left }
+  const pending = new Map() // kind -> Promise
+
+  const ensure = async (kind) => {
+    if (pools.has(kind)) return pools.get(kind)
+    if (pending.has(kind)) return pending.get(kind)
+    const budget = Math.max(0, Number(budgets[kind] || 0))
+    if (!budget) return null
+    const p = (async () => {
+      const r = await base.reserve(kind, budget)
+      const pool = { left: r && r.ok ? Number(r.granted || 0) : 0 }
+      pools.set(kind, pool)
+      pending.delete(kind)
+      return pool
+    })()
+    pending.set(kind, p)
+    return p
+  }
+
+  return {
+    async take(kind) {
+      const pool = await ensure(kind)
+      // 没给这类配预算：直接问底层（保持原有语义）
+      if (!pool) return base.take(kind)
+      if (pool.left <= 0) return false
+      pool.left -= 1
+      return true
+    },
+    peek(kind) {
+      return base.peek(kind)
+    },
+    snapshot() {
+      return base.snapshot()
+    },
+    // 请求结束：把每类没用掉的预留额度还回去，保证计数与真实调用一致
+    async finalize() {
+      await Promise.all(
+        [...pools.entries()].map(([kind, pool]) =>
+          pool.left > 0 ? base.refund(kind, pool.left) : Promise.resolve()
+        )
+      )
+      pools.clear()
     },
   }
 }

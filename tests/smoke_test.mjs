@@ -993,6 +993,65 @@ async function main() {
     assert.ok((await c.snapshot()).deepseek)
   })
 
+  // ---- 子请求上限：免费计划单请求最多 50 个子请求，冷查询不能超 ----
+  await checkAsync('P0 冷门校一次查询的子请求数不超过 50（免费计划上限）', async () => {
+    const { createWorker } = await import('file://' + path.join(WORKER_SRC, 'index.js').replace(/\\/g, '/'))
+    const { createCounter } = await import('file://' + path.join(WORKER_SRC, 'counter.js').replace(/\\/g, '/'))
+    const { createCache } = await import('file://' + path.join(WORKER_SRC, 'store.js').replace(/\\/g, '/'))
+    const { createQuotaScope } = await import('file://' + path.join(WORKER_SRC, 'quota.js').replace(/\\/g, '/'))
+
+    let upstream = 0
+    let quota = 0
+    const fetchImpl = async () => { upstream += 1; return new Response(JSON.stringify({ Code: 0, Data: { Items: [] } }), { status: 200 }) }
+    const llmFetch = async () => new Response(JSON.stringify({ choices: [{ message: { content: '{"claims":[]}' } }] }), { status: 200 })
+
+    const mem = createCounter()
+    const base = {
+      async take(k) { quota += 1; return mem.take(k) },
+      async peek(k) { quota += 1; return mem.peek(k) },
+      async snapshot() { quota += 1; return mem.snapshot() },
+      async reserve(k, n) { quota += 1; let g = 0; for (let i = 0; i < n; i++) { if (!mem.take(k)) break; g += 1 } return { ok: g > 0, granted: g } },
+      async refund(k, n) { quota += 1; return mem.refund(k, n) },
+    }
+    // 与 index.js 的 QUOTA_BUDGETS 保持一致
+    const counter = createQuotaScope(base, { zhihuSearch: 26, hotList: 2, deepseek: 5 })
+    const worker = createWorker({
+      env: { ZHIHU_API_KEY: 'x', DEEPSEEK_API_KEY: 'x' },
+      counter, cache: createCache({ caches: null }), fetchImpl, llmFetchImpl: llmFetch,
+    })
+    // 全部空结果 = 最坏情况（触发全部补充查询）
+    await worker.fetch(new Request('https://x.test/api/school?q=' + encodeURIComponent('某某职业技术学院')))
+    await counter.finalize()
+    const total = upstream + quota
+    assert.ok(total <= 50, `子请求 ${total} 超过免费计划上限 50（上游 ${upstream} + 配额 ${quota}）`)
+  })
+
+  // ---- 配额耗尽必须带 quota 标志，不能被误判成「上游异常」 ----
+  await checkAsync('P1 额度耗尽返回 quota 标志与错误文案，不走「上游不可用」分支', async () => {
+    const { createWorker } = await import('file://' + path.join(WORKER_SRC, 'index.js').replace(/\\/g, '/'))
+    const { createCache } = await import('file://' + path.join(WORKER_SRC, 'store.js').replace(/\\/g, '/'))
+    // 所有上游调用都返回额度耗尽
+    const quotaCounter = {
+      async take() { return false },
+      async peek() { return { count: 4000, limit: 4000, day: '2026-12-06' } },
+      async snapshot() { return {} },
+      async reserve() { return { ok: false, granted: 0 } },
+      async refund() { return { ok: true } },
+    }
+    const worker = createWorker({
+      env: { ZHIHU_API_KEY: 'x', DEEPSEEK_API_KEY: 'x' },
+      counter: quotaCounter, cache: createCache({ caches: null }),
+      fetchImpl: async () => { throw new Error('不该真的请求上游') },
+    })
+    const r = await worker.fetch(new Request('https://x.test/api/school?q=' + encodeURIComponent('从未查过的学校')))
+    const body = await r.json()
+    // 有缓存时返回缓存；无缓存时必须明确是额度用尽
+    if (!body.ok) {
+      assert.ok(body.meta && body.meta.degraded === 'quota', '额度耗尽未标记 degraded=quota: ' + JSON.stringify(body.meta))
+      assert.ok(body.error, '额度耗尽缺少错误文案')
+    }
+  })
+
   console.log('\n=== 汇总 ===')
   console.log('PASS ' + pass + ' / FAIL ' + fail)
   if (fail) process.exitCode = 1

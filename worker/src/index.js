@@ -2,7 +2,7 @@
 // 默认 mock=false、debug=false；密钥只从 env 读取；/api/status 不返回任何密钥或片段。
 import { createCache } from './store.js'
 import { createCounter } from './counter.js'
-import { createQuotaCounter } from './quota.js'
+import { createQuotaCounter, createQuotaScope } from './quota.js'
 import { createZhihuClient } from './zhihu.js'
 import {
   buildSchoolCard,
@@ -138,7 +138,11 @@ export function createWorker(options = {}) {
     }
     const results = await Promise.all(calls.map((c) => fetchWithRetry(c.query, c.channel)))
     const quotaErr = results.find((r) => !r.ok && r.quota)
-    if (quotaErr && results.every((r) => !r.ok || !r.items.length)) return { ok: false, error: quotaErr, items: [] }
+    // 额度耗尽必须带上 quota 标志和真正的错误对象，否则 withCache 会误判成「上游异常」，
+    // 前端看到的是「上游不可用」而不是「额度用尽」，对比页的降级判断也会跟着走错。
+    if (quotaErr && results.every((r) => !r.ok || !r.items.length)) {
+      return { ok: false, quota: true, error: quotaErr.error || { code: 'QUOTA', message: '当日调用额度已用尽' }, items: [] }
+    }
 
     const dimItems = {}
     results.forEach((r, i) => {
@@ -420,7 +424,16 @@ export function createWorker(options = {}) {
 const defaultCounter = createCounter()
 const defaultCache = createCache()
 
-// 内存计数器的 Promise 包装，接口与 DO 计数器一致
+// 每请求最多可能用掉的额度：一次冷查询最多 13 组查询 × 2 通道 = 26 次上游，
+// 五维 LLM 归纳最多 5 次。预留上限按此封顶，请求结束再退还实际没用掉的部分。
+const QUOTA_BUDGETS = {
+  zhihuSearch: 26,
+  hotList: 2,
+  deepseek: 5,
+}
+
+// 内存计数器的 Promise 包装，接口与 DO 计数器一致。
+// 同时实现 reserve/refund，供请求级作用域在 DO 故障时同样能本地池扣减。
 const asAsyncCounter = (c) => ({
   async take(kind) {
     return c.take(kind)
@@ -431,14 +444,33 @@ const asAsyncCounter = (c) => ({
   async snapshot() {
     return c.snapshot()
   },
+  async reserve(kind, n) {
+    let granted = 0
+    for (let i = 0; i < n; i++) {
+      if (!c.take(kind)) break
+      granted += 1
+    }
+    return { ok: granted > 0, granted, ...c.peek(kind) }
+  },
+  async refund(kind, n) {
+    // 内存计数器实现 refund；没有时如实返回未退还，绝不假装成功
+    if (typeof c.refund === 'function') return c.refund(kind, n)
+    return { ok: false, refunded: 0 }
+  },
 })
 
 export default {
-  fetch(request, env) {
+  async fetch(request, env) {
     const memCounter = asAsyncCounter(defaultCounter)
     // 绑定 QUOTA 时用 DO 强一致计数；DO 故障时 createQuotaCounter 内部降级到 memCounter 兜底
-    const counter = env && env.QUOTA ? createQuotaCounter(env.QUOTA, { fallback: memCounter }) : memCounter
-    return createWorker({ env, counter, cache: defaultCache }).fetch(request)
+    const base = env && env.QUOTA ? createQuotaCounter(env.QUOTA, { fallback: memCounter }) : memCounter
+    // 请求级作用域：每类额度只预留一次，请求结束退还剩余，避免逐次打 DO 撑爆子请求上限
+    const counter = createQuotaScope(base, QUOTA_BUDGETS)
+    try {
+      return await createWorker({ env, counter, cache: defaultCache }).fetch(request)
+    } finally {
+      await counter.finalize()
+    }
   },
 }
 
