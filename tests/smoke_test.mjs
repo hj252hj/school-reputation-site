@@ -663,8 +663,12 @@ async function main() {
       ],
     })
     assert.equal(res.mode, 'llm')
-    assert.equal(res.claims.length, 1)
+    assert.ok(res.claims.length >= 1, '至少保留 1 条城市结论')
     assert.ok(res.claims[0].text.includes('地铁'))
+    // 新逻辑会从原帖补 1 条不重复摘录，但补的内容也必须是城市相关，不能混进食堂/宿舍
+    for (const c of res.claims) {
+      assert.ok(!/食堂|宿舍/.test(c.text), '城市维度不得混入食堂/宿舍结论: ' + c.text)
+    }
   })
 
   await checkAsync('再修③ 来源行规范化 URL 去重 + 跨维度逐字去重只归最相关维度', async () => {

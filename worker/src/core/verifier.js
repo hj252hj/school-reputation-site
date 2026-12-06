@@ -486,6 +486,23 @@ export function verifyAndFinalizeSummary({ claims, posts, llmMeta = {}, keywords
     };
   }
 
+  /* LLM 成功但结论过少：从原帖补不重复摘录，补足到目标条数。
+     只改展示用的 claims，不改 stats.accepted（仍为 LLM 校验通过数），
+     也不改 mode/notice——补的是原文摘录，仍逐条带真实回链。 */
+  if (accepted.length > 0 && accepted.length < TARGET_CLAIMS_PER_DIMENSION) {
+    const exclude = new Set(accepted.map((c) => normForCompare(c.text)));
+    const extra = buildFallbackClaims(list, TARGET_CLAIMS_PER_DIMENSION - accepted.length, keywords, null)
+      .filter((c) => !exclude.has(normForCompare(c.text)))
+      .filter((c) => !accepted.some((prev) => isNearDuplicate(prev.text, c.text)))
+      // 补充摘录同样过维度闸门，绝不把食堂/宿舍帖补进城市生活
+      .filter((c) => !dimensionKey || claimBelongsToDimension(c.text, dimensionKey));
+    for (const c of extra) {
+      if (accepted.length >= TARGET_CLAIMS_PER_DIMENSION) break;
+      accepted.push(c);
+    }
+    accepted.sort((a, b) => (b.voteUp || 0) - (a.voteUp || 0));
+  }
+
   return {
     sufficient: true,
     mode: "llm",
