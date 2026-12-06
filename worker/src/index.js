@@ -18,7 +18,7 @@ import { schoolAliases } from './core/index.js'
 import { normalizeSchoolName } from './alias-normalize.js'
 
 // 缓存版本号：口碑卡生成规则变更（摘录锚定/维度闸门等）时递增，使旧规则下的 24h 缓存立即失效
-const CACHE_VER = 'v7:'
+const CACHE_VER = 'v8:'
 
 function corsHeaders(env) {
   return {

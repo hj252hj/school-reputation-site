@@ -327,7 +327,12 @@ export function firstSentence(text, maxLen = 80) {
  */
 export function pickRelevantSentence(post, keywords = [], maxLen = 80) {
   const body = String(post.plainExcerpt || "").replace(/\s+/g, " ").trim();
-  if (!body) return firstSentence(post.title, maxLen);
+  if (!body) {
+    // 正文为空时，标题是问句（如「周边环境怎么样 ?」）没有信息量，不作为归纳摘录；
+    // 该帖仍会展示在原文列表里，只是不被提炼成结论。
+    if (/[?？]$/.test(String(post.title || "").trim())) return "";
+    return firstSentence(post.title, maxLen);
+  }
 
   const sentences = body.split(/(?<=[。！？!?；;])/).map((x) => x.trim()).filter(Boolean);
   const first = sentences[0] || body;
