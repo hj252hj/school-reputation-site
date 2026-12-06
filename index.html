@@ -7,7 +7,8 @@
   <title>择校口碑站 · 基于真实公开讨论</title>
   <link rel="stylesheet" href="styles.css">
   <script>
-    // 默认不 mock、不填任何真实学校/人名；如需覆盖 API 地址，用 ?api=https://... 传入。
+    // 默认不 mock、不填任何真实学校/人名。
+    // API 地址默认固定为本站 Worker；?api= 仅允许同源或本 Worker 域名，防止恶意链接劫持全部接口。
     window.APP_CONFIG = Object.assign({
       API_BASE: 'https://school-reputation-worker.school-reputation-site.workers.dev/api',
       MOCK: false,
@@ -16,7 +17,14 @@
       try {
         var p = new URLSearchParams(location.search);
         var o = {};
-        if (p.get('api')) o.API_BASE = p.get('api');
+        var api = p.get('api');
+        if (api) {
+          var u = new URL(api, location.href);
+          var sameOrigin = u.origin === location.origin;
+          var trustedWorker = u.hostname === 'school-reputation-worker.school-reputation-site.workers.dev';
+          var isLocal = /^(localhost|127\.0\.0\.1)$/.test(u.hostname);
+          if (sameOrigin || trustedWorker || isLocal) o.API_BASE = u.toString();
+        }
         if (p.get('mock') === '1') o.MOCK = false; // 固定关闭，避免误开启假数据
         return o;
       } catch (e) { return {}; }
