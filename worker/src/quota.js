@@ -67,9 +67,15 @@ export class QuotaDurableObject {
       return json({ ok: true, count: rec.counts[kind], limit, day: rec.day, granted })
     }
 
-    // 退还没真正用掉的预留额度，保证计数与真实调用一致
+    // 退还没真正用掉的预留额度，保证计数与真实调用一致。
+    // 跨日保护：请求在 23:59:59 预留、00:00:01 结束退款时，day 已翻页，
+    // 若照退会抵消新一天的计数，所以带 day 且不一致时直接跳过。
     if (op === 'refund') {
       const n = Math.max(0, Number(url.searchParams.get('n') || 0))
+      const expectDay = url.searchParams.get('day') || ''
+      if (expectDay && expectDay !== rec.day) {
+        return json({ ok: true, skipped: 'day_changed', count: Number(rec.counts[kind] || 0), limit, day: rec.day, refunded: 0 })
+      }
       const cur = Number(rec.counts[kind] || 0)
       rec.counts[kind] = Math.max(0, cur - n)
       await this.state.storage.put(STATE_KEY, rec)
@@ -137,18 +143,31 @@ export function createQuotaCounter(namespace, options = {}) {
       if (fallback && typeof fallback.snapshot === 'function') return fallback.snapshot()
       return {}
     },
-    // 一次性预留 n 次额度（一次请求只调一次 DO）
+    // 一次性预留 n 次额度（一次请求只调一次 DO）。
+    // 返回值带 backend 标记：额度实际扣在 DO 还是内存兜底上，退款必须退回同一处，
+    // 否则「预留走内存兜底、退款时 DO 已恢复」会把没扣过的 DO 计数退下去。
     async reserve(kind, n) {
       const r = await call('reserve', kind, '&n=' + encodeURIComponent(n))
+      if (r) return { ...r, backend: 'do' }
+      if (fallback && typeof fallback.reserve === 'function') {
+        const f = await fallback.reserve(kind, n)
+        return { ...(f || { ok: false, granted: 0 }), backend: 'mem' }
+      }
+      return { ok: false, granted: 0, backend: 'none' }
+    },
+    // 退还未使用的预留额度；day 用于跨日保护（预留当天与退款当天不一致就不退），
+    // backend 用于同后端退款，DO 故障时不改退到内存计数器。
+    async refund(kind, n, day, backend) {
+      if (backend === 'mem') {
+        if (fallback && typeof fallback.refund === 'function') return fallback.refund(kind, n, day)
+        return { ok: false, refunded: 0 }
+      }
+      if (backend === 'none') return { ok: false, refunded: 0 }
+      const extra = '&n=' + encodeURIComponent(n) + (day ? '&day=' + encodeURIComponent(day) : '')
+      const r = await call('refund', kind, extra)
+      // 预留扣在 DO 上：DO 退款失败就宁可不退（计数偏保守，不会超支），绝不改退内存
       if (r) return r
-      if (fallback && typeof fallback.reserve === 'function') return fallback.reserve(kind, n)
-      return { ok: false, granted: 0 }
-    },    // 退还未使用的预留额度
-    async refund(kind, n) {
-      const r = await call('refund', kind, '&n=' + encodeURIComponent(n))
-      if (r) return r
-      if (fallback && typeof fallback.refund === 'function') return fallback.refund(kind, n)
-      return { ok: false }
+      return { ok: false, refunded: 0 }
     },
   }
 }
@@ -174,7 +193,12 @@ export function createQuotaScope(base, budgets = {}) {
     if (!budget) return null
     const p = (async () => {
       const r = await base.reserve(kind, budget)
-      const pool = { left: r && r.ok ? Number(r.granted || 0) : 0, truncated: false }
+      const pool = {
+        left: r && r.ok ? Number(r.granted || 0) : 0,
+        truncated: false,
+        day: (r && r.day) || '',
+        backend: (r && r.backend) || '',
+      }
       pools.set(kind, pool)
       pending.delete(kind)
       return pool
@@ -206,11 +230,12 @@ export function createQuotaScope(base, budgets = {}) {
     truncated() {
       return [...pools.values()].some((p) => p.truncated === true)
     },
-    // 请求结束：把每类没用掉的预留额度还回去，保证计数与真实调用一致
+    // 请求结束：把每类没用掉的预留额度还回去，保证计数与真实调用一致。
+    // 带上预留时的 day，跨日临界点的退款由后端跳过，不会抵消新一天的计数。
     async finalize() {
       await Promise.all(
         [...pools.entries()].map(([kind, pool]) =>
-          pool.left > 0 ? base.refund(kind, pool.left) : Promise.resolve()
+          pool.left > 0 ? base.refund(kind, pool.left, pool.day, pool.backend) : Promise.resolve()
         )
       )
       pools.clear()

@@ -496,16 +496,19 @@ export function verifyAndFinalizeSummary({ claims, posts, llmMeta = {}, keywords
      也不改 mode/notice——补的是原文摘录，仍逐条带真实回链。 */
   if (accepted.length > 0 && accepted.length < TARGET_CLAIMS_PER_DIMENSION) {
     const exclude = new Set(accepted.map((c) => normForCompare(c.text)));
-    const extra = buildFallbackClaims(list, TARGET_CLAIMS_PER_DIMENSION - accepted.length, keywords, null)
-      .filter((c) => !exclude.has(normForCompare(c.text)))
+    const need = TARGET_CLAIMS_PER_DIMENSION - accepted.length;
+    // 先扩池取全部候选，再过滤，最后截断到 need。
+    // 若先按缺口截断再过滤，前几条恰好撞重复时就会补不满，即使后面还有合格原帖。
+    const extra = buildFallbackClaims(list, list.length, keywords, exclude)
       .filter((c) => !accepted.some((prev) => isNearDuplicate(prev.text, c.text)))
       // 补充摘录同样过维度闸门，绝不把食堂/宿舍帖补进城市生活
-      .filter((c) => !dimensionKey || claimBelongsToDimension(c.text, dimensionKey));
-    for (const c of extra) {
-      if (accepted.length >= TARGET_CLAIMS_PER_DIMENSION) break;
-      accepted.push(c);
-    }
-    accepted.sort((a, b) => (b.voteUp || 0) - (a.voteUp || 0));
+      .filter((c) => !dimensionKey || claimBelongsToDimension(c.text, dimensionKey))
+      .slice(0, need);
+    for (const c of extra) accepted.push(c);
+    // accepted 元素没有顶层 voteUp（在 citations[*].voteUp 里），
+    // 直接比较 a.voteUp 恒为 0、排序是空操作；改按引用帖的最高赞同排序。
+    const topVote = (c) => Math.max(0, ...((c.citations || []).map((x) => Number(x.voteUp) || 0)));
+    accepted.sort((a, b) => topVote(b) - topVote(a));
   }
 
   return {

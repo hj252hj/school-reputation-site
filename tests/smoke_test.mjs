@@ -997,6 +997,115 @@ async function main() {
     assert.ok((await c.snapshot()).deepseek)
   })
 
+  // ---- 跨日退款保护：预留当天与退款当天不一致时不能退（回归 P2 跨日临界点） ----
+  await checkAsync('P1 跨日临界点退款不抵消新一天计数', async () => {
+    const { QuotaDurableObject, createQuotaCounter } = await import('file://' + path.join(WORKER_SRC, 'quota.js').replace(/\\/g, '/'))
+    const { createCounter } = await import('file://' + path.join(WORKER_SRC, 'counter.js').replace(/\\/g, '/'))
+
+    const store = new Map()
+    const makeState = () => ({
+      storage: {
+        get: async (k) => store.get(k),
+        put: async (k, v) => { store.set(k, v) },
+      },
+    })
+    const doInstance = new QuotaDurableObject(makeState())
+
+    // DO 端点直测：day 与存储里的当天不一致 → 跳过退款
+    await doInstance.fetch(new Request('https://quota/?op=reserve&kind=deepseek&n=5'))
+    assert.equal(store.get('quota').counts.deepseek, 5, '预留 5 次已计入')
+    const stale = await (await doInstance.fetch(
+      new Request('https://quota/?op=refund&kind=deepseek&n=5&day=1999-01-01')
+    )).json()
+    assert.equal(stale.refunded, 0, '跨日退款必须退还 0 次')
+    assert.equal(stale.skipped, 'day_changed', '跨日退款标记 day_changed')
+    assert.equal(store.get('quota').counts.deepseek, 5, '跨日退款不改动计数')
+
+    // 同日退款仍正常工作
+    const today = (await (await doInstance.fetch(
+      new Request('https://quota/?op=peek&kind=deepseek')
+    )).json()).day
+    const same = await (await doInstance.fetch(
+      new Request('https://quota/?op=refund&kind=deepseek&n=2&day=' + encodeURIComponent(today))
+    )).json()
+    assert.equal(same.refunded, 2, '同日退款正常生效')
+    assert.equal(store.get('quota').counts.deepseek, 3, '同日退款后计数正确')
+
+    // 客户端确实把 day 传到了 DO（否则上面的保护形同虚设）
+    const seen = []
+    const recordingNs = {
+      idFromName: (n) => n,
+      get: () => ({
+        fetch: async (url) => {
+          seen.push(String(url))
+          return new Response(JSON.stringify({ ok: true, refunded: 0, count: 0, limit: 600, day: 'x' }), { status: 200 })
+        },
+      }),
+    }
+    const client = createQuotaCounter(recordingNs)
+    await client.refund('deepseek', 3, '2026-12-05')
+    assert.ok(
+      seen.some((u) => /[?&]day=2026-12-05/.test(u)),
+      '客户端 refund 必须把 day 传给 DO：' + seen.join(' | ')
+    )
+
+    // 内存兜底计数器同样要遵守跨日保护
+    const mem = createCounter()
+    mem.take('deepseek')
+    const memRefund = mem.refund('deepseek', 5, '2000-01-01')
+    assert.equal(memRefund.refunded, 0, '内存计数器跨日退款也跳过')
+    assert.equal(mem.peek('deepseek').count, 1, '内存计数器新一天计数不被抵消')
+  })
+
+  // ---- 退款必须退回同一后端：预留走内存兜底、退款时 DO 已恢复，不能错退到 DO ----
+  await checkAsync('P1 预留与退款必须同后端，DO 恢复后不得错退内存预留', async () => {
+    const { createQuotaCounter } = await import('file://' + path.join(WORKER_SRC, 'quota.js').replace(/\\/g, '/'))
+    const { createCounter } = await import('file://' + path.join(WORKER_SRC, 'counter.js').replace(/\\/g, '/'))
+
+    // 前两次调用（reserve）DO 故障 → 走内存兜底；之后 DO 恢复
+    let doHealthy = false
+    let doRefundCalls = 0
+    const flakyNs = {
+      idFromName: (n) => n,
+      get: () => ({
+        fetch: async (url) => {
+          if (!doHealthy) throw new Error('DO unavailable')
+          if (/op=refund/.test(String(url))) doRefundCalls += 1
+          return new Response(JSON.stringify({ ok: true, granted: 0, refunded: 9, count: 0, limit: 600, day: '2026-12-06' }), { status: 200 })
+        },
+      }),
+    }
+    const mem = createCounter()
+    // 生产环境的兜底是 index.js 里的 asAsyncCounter 包装版（带 reserve/refund），
+    // 这里照搬同一接口，避免测一个生产上不存在的裸计数器
+    const memAsync = {
+      async take(k) { return mem.take(k) },
+      async peek(k) { return mem.peek(k) },
+      async snapshot() { return mem.snapshot() },
+      async reserve(k, n) {
+        let granted = 0
+        for (let i = 0; i < n; i++) { if (!mem.take(k)) break; granted += 1 }
+        return { ok: granted > 0, granted, ...mem.peek(k) }
+      },
+      async refund(k, n, day) { return mem.refund(k, n, day) },
+    }
+    const c = createQuotaCounter(flakyNs, { fallback: memAsync, onError: () => {} })
+
+    const reserved = await c.reserve('deepseek', 4)
+    assert.equal(reserved.backend, 'mem', 'DO 故障时预留标记为内存兜底')
+    assert.equal(mem.peek('deepseek').count, 4, '内存兜底已扣 4 次')
+
+    // DO 恢复后 finalize 退款：必须退到内存，不能打 DO
+    doHealthy = true
+    await c.refund('deepseek', 3, reserved.day, reserved.backend)
+    assert.equal(doRefundCalls, 0, '内存预留的退款不得打到 DO')
+    assert.equal(mem.peek('deepseek').count, 1, '内存兜底计数被正确退回')
+
+    // DO 健康时预留标记为 do
+    const okReserved = await c.reserve('deepseek', 2)
+    assert.equal(okReserved.backend, 'do', 'DO 健康时预留标记为 do')
+  })
+
   // ---- 子请求上限：免费计划单请求最多 50 个子请求，冷查询不能超 ----
   await checkAsync('P0 冷门校一次查询的子请求数不超过 50（免费计划上限）', async () => {
     const { createWorker } = await import('file://' + path.join(WORKER_SRC, 'index.js').replace(/\\/g, '/'))

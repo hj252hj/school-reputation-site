@@ -40,9 +40,13 @@ export function createCounter() {
       b.count += 1
       return true
     },
-    // 退还未使用的预留额度（请求级作用域预留后没花完的部分）
-    refund(kind, n) {
+    // 退还未使用的预留额度（请求级作用域预留后没花完的部分）。
+    // 带 day 时做跨日保护：预留与退款不在同一天，直接跳过，避免抵消新一天计数。
+    refund(kind, n, day) {
       const b = bucket(kind)
+      if (day && day !== b.day) {
+        return { ok: true, skipped: 'day_changed', refunded: 0, count: b.count, limit: limitFor(kind) }
+      }
       const back = Math.min(Math.max(0, Number(n) || 0), b.count)
       b.count -= back
       return { ok: true, refunded: back, count: b.count, limit: limitFor(kind) }

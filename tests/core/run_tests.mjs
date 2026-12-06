@@ -331,6 +331,60 @@ function testAntiFabrication() {
   eq(few.mode, "insufficient", "mode=insufficient");
   eq(few.claims, [], "claims 为空");
   eq(few.notice, "样本少于 3 条，数据不足，不做归纳", "不足提示固定");
+
+  section("B10. 补充摘录：先过滤后截断，重复项不占名额（回归 P2-1）");
+  // 目标缺口 = 2 条（LLM 只给出 1 条有效结论）。
+  // 前两帖高赞，但正文与已接受的 LLM 结论重复；后两帖才是不重复的合格摘录。
+  // 若按「缺口数先截断再过滤」，前两条会被重复项吃掉，只补到 0 条（总数停在 1）。
+  const dupText = "宿舍是四人间，上床下桌，有空调和独立卫浴";
+  const dupPosts = [
+    normalizePost({ ContentID: "11", Title: "宿舍条件", ContentText: dupText + "。", Url: "https://www.zhihu.com/answer/11", AuthorName: "甲", VoteUpCount: 999, CommentCount: 50, EditTime: 1793000000 }),
+    normalizePost({ ContentID: "12", Title: "宿舍条件", ContentText: dupText + "。", Url: "https://www.zhihu.com/answer/12", AuthorName: "乙", VoteUpCount: 888, CommentCount: 40, EditTime: 1792900000 }),
+    normalizePost({ ContentID: "13", Title: "宿舍热水", ContentText: "宿舍热水供应到晚上十一点。", Url: "https://www.zhihu.com/answer/13", AuthorName: "丙", VoteUpCount: 10, CommentCount: 1, EditTime: 1792800000 }),
+    normalizePost({ ContentID: "14", Title: "宿舍宿管", ContentText: "宿舍宿管查寝比较严格。", Url: "https://www.zhihu.com/answer/14", AuthorName: "丁", VoteUpCount: 8, CommentCount: 1, EditTime: 1792700000 }),
+  ];
+  const fill = verifyAndFinalizeSummary({
+    claims: [{ text: dupText, refs: [0] }],
+    posts: dupPosts,
+    keywords: DIMENSIONS.dorm.keywords,
+    dimensionKey: "dorm",
+    llmMeta: { ok: true },
+  });
+  eq(fill.mode, "llm", "确实走 LLM 补充摘录分支（不是整段降级）");
+  eq(fill.stats.accepted, 1, "LLM 结论通过校验，进入补充摘录分支");
+  eq(fill.claims.length, 3, "重复项不占名额，能补满 3 条");
+  ok(
+    fill.claims.some((c) => c.text.includes("热水")),
+    "补进来的必须是后面那条不重复的摘录",
+    JSON.stringify(fill.claims.map((c) => c.text))
+  );
+
+  section("B11. 补充摘录后按引用帖最高赞同排序（回归 P2-2）");
+  // accepted 元素没有顶层 voteUp（在 citations[*].voteUp 里），
+  // 排序若直接读 a.voteUp 恒为 0、是空操作，顺序会停在「LLM 结论 + 按赞补入」的追加序。
+  // 这里让 LLM 结论引用最低赞帖，补充摘录按赞插入，最终必须整体按赞降序。
+  const sortPosts = [
+    normalizePost({ ContentID: "21", Title: "宿舍热水", ContentText: "宿舍热水供应到晚上十一点。", Url: "https://www.zhihu.com/answer/21", AuthorName: "甲", VoteUpCount: 5, CommentCount: 1, EditTime: 1793000000 }),
+    normalizePost({ ContentID: "22", Title: "宿舍空调", ContentText: "宿舍空调是格力品牌，制冷效果不错。", Url: "https://www.zhihu.com/answer/22", AuthorName: "乙", VoteUpCount: 700, CommentCount: 20, EditTime: 1792900000 }),
+    normalizePost({ ContentID: "23", Title: "宿舍独卫", ContentText: "宿舍独卫很干净，每天有人打扫。", Url: "https://www.zhihu.com/answer/23", AuthorName: "丙", VoteUpCount: 50, CommentCount: 3, EditTime: 1792800000 }),
+  ];
+  const sorted = verifyAndFinalizeSummary({
+    claims: [{ text: "宿舍热水供应到晚上十一点", refs: [0] }],
+    posts: sortPosts,
+    keywords: DIMENSIONS.dorm.keywords,
+    dimensionKey: "dorm",
+    llmMeta: { ok: true },
+  });
+  eq(sorted.mode, "llm", "确实走 LLM 补充摘录分支");
+  eq(sorted.stats.accepted, 1, "LLM 结论通过校验");
+  const topVoteOf = (c) => Math.max(0, ...((c.citations || []).map((x) => Number(x.voteUp) || 0)));
+  const votes = sorted.claims.map(topVoteOf);
+  eq(sorted.claims.length, 3, "三条结论齐备");
+  ok(
+    votes.every((v, i) => i === 0 || votes[i - 1] >= v),
+    "结论按引用帖最高赞同降序排列",
+    JSON.stringify(votes)
+  );
 }
 
 /* ------------------------------------------------------------ C. 异常降级 */

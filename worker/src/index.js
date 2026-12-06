@@ -460,9 +460,9 @@ const asAsyncCounter = (c) => ({
     }
     return { ok: granted > 0, granted, ...c.peek(kind) }
   },
-  async refund(kind, n) {
+  async refund(kind, n, day) {
     // 内存计数器实现 refund；没有时如实返回未退还，绝不假装成功
-    if (typeof c.refund === 'function') return c.refund(kind, n)
+    if (typeof c.refund === 'function') return c.refund(kind, n, day)
     return { ok: false, refunded: 0 }
   },
 })
