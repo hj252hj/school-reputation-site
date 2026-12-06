@@ -21,8 +21,9 @@
         if (api) {
           var u = new URL(api, location.href);
           var sameOrigin = u.origin === location.origin;
-          var trustedWorker = u.hostname === 'school-reputation-worker.school-reputation-site.workers.dev';
-          var isLocal = /^(localhost|127\.0\.0\.1)$/.test(u.hostname);
+          var trustedWorker = u.protocol === 'https:' && u.hostname === 'school-reputation-worker.school-reputation-site.workers.dev';
+          var pageIsLocal = /^(localhost|127\.0\.0\.1)$/.test(location.hostname);
+          var isLocal = pageIsLocal && /^(localhost|127\.0\.0\.1)$/.test(u.hostname);
           if (sameOrigin || trustedWorker || isLocal) o.API_BASE = u.toString();
         }
         if (p.get('mock') === '1') o.MOCK = false; // 固定关闭，避免误开启假数据

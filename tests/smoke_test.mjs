@@ -444,7 +444,8 @@ async function main() {
       const saved = { window: globalThis.window, location: globalThis.location, URLSearchParams: globalThis.URLSearchParams }
       try {
         globalThis.window = {}
-        globalThis.location = { href: url, origin: new URL(url).origin, search: new URL(url).search }
+        const parsedUrl = new URL(url)
+        globalThis.location = { href: url, origin: parsedUrl.origin, search: parsedUrl.search, hostname: parsedUrl.hostname }
         new Function(inline)()
         return globalThis.window.APP_CONFIG
       } finally { Object.assign(globalThis, saved) }
@@ -456,6 +457,21 @@ async function main() {
     assert.equal(evil.API_BASE, 'https://school-reputation-worker.school-reputation-site.workers.dev/api', '外部域名应被拒绝并回退默认')
     const same = makeCfg(base + '?api=' + encodeURIComponent(base + 'api'))
     assert.match(same.API_BASE, /github\.io/, '同源地址应被允许')
+    // 复审 P2 加固：本站 Worker 仅允许 https；localhost 仅本地页面可用
+    const httpWorker = makeCfg(base + '?api=http://school-reputation-worker.school-reputation-site.workers.dev/api')
+    assert.equal(
+      httpWorker.API_BASE,
+      'https://school-reputation-worker.school-reputation-site.workers.dev/api',
+      'http 明文 Worker 地址应被拒绝'
+    )
+    const remoteLocal = makeCfg(base + '?api=' + encodeURIComponent('http://127.0.0.1:8787/api'))
+    assert.equal(
+      remoteLocal.API_BASE,
+      'https://school-reputation-worker.school-reputation-site.workers.dev/api',
+      '线上页面不应允许 ?api= 指向本地端口'
+    )
+    const localPage = makeCfg('http://localhost:8787/?api=' + encodeURIComponent('http://127.0.0.1:8787/api'))
+    assert.match(localPage.API_BASE, /127\.0\.0\.1:8787/, '本地开发页面应允许本地 API')
   })
     const workerFiles = []
     ;(function walkWorker(d) {
