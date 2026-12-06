@@ -27,6 +27,33 @@ import { schoolAliases, findOtherSchools } from "./relevance.js";
 export const MIN_POSTS_FOR_SUMMARY = 3;
 /** 单个维度最多展示的结论条数（防止某个维度被大量结论淹没） */
 export const MAX_CLAIMS_PER_DIMENSION = 8;
+/** 结论过少时的目标条数：样本足够时尽量从原文提炼到该数量，仍受防编造闸门约束 */
+export const TARGET_CLAIMS_PER_DIMENSION = 3;
+/** 语义近似去重：归一化后共享 12 字以上连续片段即视为同一句的改写 */
+const NEAR_DUP_MIN_LCS = 10;
+
+/**
+ * 语义近似去重键：在 normForCompare 基础上再归一化常见动词/语气词，
+ * 让「清华食堂真的很好吃」与「清华食堂真的很好吃呀」被识别为同一句。
+ */
+function nearDupKey(text) {
+  return normForCompare(text)
+    .replace(/[呀呢吧啊哦啦呗嘛咯]/g, "");
+}
+
+/**
+ * 判断两条结论是否语义近似重复：
+ * 完全相同归一化串，或归一化后一方包含另一方且较短者足够长，
+ * 或用最长公共子串占比衡量轻微改写。
+ */
+function isNearDuplicate(a, b) {
+  const ka = nearDupKey(a);
+  const kb = nearDupKey(b);
+  if (!ka || !kb) return false;
+  if (ka === kb) return true;
+  if (ka.length >= 8 && kb.length >= 8 && (ka.includes(kb) || kb.includes(ka))) return true;
+  return longestCommonSubstring(ka, kb) >= NEAR_DUP_MIN_LCS;
+}
 
 /** 一段文本在各维度上命中的「不同关键词」个数 */
 export function dimensionScores(text) {
@@ -397,7 +424,6 @@ export function verifyAndFinalizeSummary({ claims, posts, llmMeta = {}, keywords
   const rawClaims = Array.isArray(claims) ? claims : [];
   const accepted = [];
   const rejections = [];
-  const seenText = new Set();
 
   for (const c of rawClaims) {
     const v = verifyClaim(c, list);
@@ -415,8 +441,7 @@ export function verifyAndFinalizeSummary({ claims, posts, llmMeta = {}, keywords
       rejections.push({ text: String(c.text).slice(0, 120), reason: "off_dimension" });
       continue;
     }
-    const key = normForCompare(c.text);
-    if (seenText.has(key)) {
+    if (accepted.some((prev) => isNearDuplicate(prev.text, c.text))) {
       rejections.push({ text: String(c.text).slice(0, 120), reason: "duplicate" });
       continue;
     }
@@ -424,7 +449,6 @@ export function verifyAndFinalizeSummary({ claims, posts, llmMeta = {}, keywords
       rejections.push({ text: String(c.text).slice(0, 120), reason: "over_cap" });
       continue;
     }
-    seenText.add(key);
     accepted.push({ text: String(c.text).trim(), refs: v.refs, citations: v.citations });
   }
 
@@ -435,7 +459,7 @@ export function verifyAndFinalizeSummary({ claims, posts, llmMeta = {}, keywords
     rejections,
   };
 
-  /* LLM 明确失败，或校验后一条有效结论都没有 → 规则降级 */
+/* LLM 明确失败，或校验后一条有效结论都没有 → 规则降级 */
   const llmOk = llmMeta && llmMeta.ok !== false;
   if (!llmOk || accepted.length === 0) {
     const fallback = buildFallbackClaims(list, 3, keywords);

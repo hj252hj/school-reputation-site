@@ -275,6 +275,40 @@ async function main() {
     assert.equal(body.ok, true)
     assert.equal(llmCalls, 0)
     assert.equal(body.dimensions.dorm.mode, 'fallback_rule')
+    // 主人验收：60 次用完后站仍可用——五维全部降级为原文摘录，且每条结论都带原文回链
+    const modes = Object.values(body.dimensions).map((d) => d.mode)
+    assert.ok(modes.every((m) => m === 'fallback_rule' || m === 'insufficient'), '超限后五维均应降级: ' + JSON.stringify(modes))
+    const withClaims = Object.values(body.dimensions).filter((d) => (d.claims || []).length > 0)
+    assert.ok(withClaims.length > 0, '超限后仍应有原文摘录结论')
+    for (const d of withClaims) {
+      for (const c of d.claims) {
+        assert.ok((c.citations || []).length > 0, '降级结论必须带回链')
+        assert.ok(c.citations.every((x) => x.url), '回链 url 不可为空')
+      }
+      assert.equal(d.notice, '以下为原文摘录，未经 AI 归纳', '降级提示固定')
+    }
+  })
+  await checkAsync('DeepSeek 上限为 60，单校查询消耗次数等于充足维度数', async () => {
+    const c = createCounter()
+    assert.equal(c.peek('deepseek').limit, 60)
+    const countingLlm = async () => new Response(JSON.stringify({
+      choices: [{ message: { content: JSON.stringify({ claims: [] }) } }],
+    }), { status: 200 })
+    const w = createWorker({
+      env: { ZHIHU_API_KEY: 'unit-test-placeholder-not-a-secret', DEEPSEEK_API_KEY: 'ds-unit-test-token' },
+      counter: c,
+      cache: createCache({ caches: null }),
+      fetchImpl: makeFetch([]),
+      llmFetchImpl: countingLlm,
+    })
+    const before = c.peek('deepseek').count
+    const res = await w.fetch(req('https://x.test/api/school?q=' + encodeURIComponent('清华大学')))
+    const body = await res.json()
+    const used = c.peek('deepseek').count - before
+    // 只有样本 >= 3 的维度才会调 LLM（不足 3 条直接 insufficient，不调）
+    const sufficientDims = Object.values(body.dimensions).filter((d) => d.sufficient).length
+    assert.equal(used, sufficientDims, `消耗 ${used} 次应等于充足维度数 ${sufficientDims}`)
+    assert.ok(used <= 5, '单校最多消耗 5 次（五维上限）')
   })
   await checkAsync('/api/compare?a=清华大学&b=安徽师范大学', async () => {
     const res = await worker.fetch(req('https://x.test/api/compare?a=' + encodeURIComponent('清华大学') + '&b=' + encodeURIComponent('安徽师范大学')))

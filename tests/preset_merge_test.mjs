@@ -36,6 +36,8 @@ const code = [
     '].map(([key,label]) => ({ key, label, keywords: [] }))',
   "const stripTags = (s) => String(s == null ? '' : s).replace(/<[^>]*>/g, '')",
   grab('safeUrl'),
+  grab('claimNearKey'),
+  grab('claimNearDup'),
   grab('canonUrl'),
   grab('dedupePosts'),
   grab('dedupeCitations'),
@@ -43,14 +45,14 @@ const code = [
   grab('collectLayerPosts'),
   grab('inLayer'),
   grab('mergeSchoolCards'),
-  'globalThis.__F = { mergeSchoolCards, collectLayerPosts, inLayer, safeUrl }',
+  'globalThis.__F = { mergeSchoolCards, collectLayerPosts, inLayer, safeUrl, dedupeClaims }',
 ].join('\n')
 
 // stripTags 是纯函数，直接复用 app.js 中的定义
 const shim = ''
 const full = shim + code
 new Function(full)()
-const { mergeSchoolCards, collectLayerPosts, safeUrl } = globalThis.__F
+const { mergeSchoolCards, collectLayerPosts, safeUrl, dedupeClaims } = globalThis.__F
 
 let pass = 0
 let fail = 0
@@ -110,6 +112,28 @@ check('safeUrl 只放行 https 外链，拒绝 http:// 与 javascript: 伪协议
   assert.equal(safeUrl('http://www.zhihu.com/answer/1'), '')
   assert.equal(safeUrl('javascript:alert(1)'), '')
   assert.equal(safeUrl('//evil.test/x'), '')
+})
+
+check('dedupeClaims 按 10 字连续片段拦住同一句的改写（清华食堂/宿舍真实样本）', () => {
+  const t1 = '有帖子提到清华食堂物美价廉、食堂很大，不会出现坐不下的情况，且多年没怎么涨价，并推荐紫荆的川菜'
+  const t2 = '有帖子提到清华食堂物美价廉，食堂很大，不会出现坐不下的情况，美食品种非常多，且多年没怎么涨价'
+  const out = dedupeClaims([
+    { text: t1, citations: [{ url: 'https://www.zhihu.com/a/1' }] },
+    { text: t2, citations: [{ url: 'https://www.zhihu.com/a/2' }] },
+  ])
+  assert.equal(out.length, 1)
+  const t3 = '清华食堂物美价廉，食堂很大，菜品多，且多年没怎么涨价。'
+  const t4 = '清华食堂物美价廉，食堂很大，美食品种非常多，且多年没怎么涨价。'
+  assert.equal(dedupeClaims([
+    { text: t3, citations: [{ url: 'https://www.zhihu.com/a/3' }] },
+    { text: t4, citations: [{ url: 'https://www.zhihu.com/a/4' }] },
+  ]).length, 1, '主人点名的清华食堂对（LCS=11）应被拦住')
+
+  const unrelated = dedupeClaims([
+    { text: '清华宿舍有电梯', citations: [] },
+    { text: '食堂饭菜价格实惠', citations: [] },
+  ])
+  assert.equal(unrelated.length, 2, '无关结论不应被误杀')
 })
 
 check('合并后宿舍维条数 >= 预置 13 条', () => {
