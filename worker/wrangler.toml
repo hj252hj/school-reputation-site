@@ -11,3 +11,13 @@ ALLOWED_ORIGIN = "https://hj252hj.github.io"
 
 [observability]
 enabled = true
+
+# 跨 isolate 强一致的每日配额计数：内存计数器每个实例各存一份，多实例会把上限成倍放大，
+# 无法做到「超了就停、不超支」。Durable Object 单实例串行，才是真正生效的硬上限。
+[[durable_objects.bindings]]
+name = "QUOTA"
+class_name = "QuotaDurableObject"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["QuotaDurableObject"]

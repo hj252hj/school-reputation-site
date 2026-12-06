@@ -2,6 +2,7 @@
 // 默认 mock=false、debug=false；密钥只从 env 读取；/api/status 不返回任何密钥或片段。
 import { createCache } from './store.js'
 import { createCounter } from './counter.js'
+import { createQuotaCounter } from './quota.js'
 import { createZhihuClient } from './zhihu.js'
 import {
   buildSchoolCard,
@@ -69,7 +70,7 @@ export function createWorker(options = {}) {
 
   // DeepSeek 调用受每日计数硬上限保护，超限时 0 网络请求直接触发规则摘录降级
   const llmFetchWithQuota = async (url, init) => {
-    if (!counter.take('deepseek')) {
+    if (!(await counter.take('deepseek'))) {
       return new Response(JSON.stringify({ error: { message: 'daily_deepseek_quota_exhausted' } }), {
         status: 429,
         headers: { 'Content-Type': 'application/json' },
@@ -88,9 +89,9 @@ export function createWorker(options = {}) {
     }
   }
 
-  function isQuotaExhausted(kind) {
+  async function isQuotaExhausted(kind) {
     if (!counter || typeof counter.peek !== 'function') return false
-    const p = counter.peek(kind)
+    const p = await counter.peek(kind)
     return !!(p && p.limit > 0 && p.count >= p.limit)
   }
 
@@ -176,7 +177,7 @@ export function createWorker(options = {}) {
 
   async function withCache(key, kind, work, fallbackHint) {
     const hit = await cache.get(key)
-    const quotaOut = isQuotaExhausted(kind)
+    const quotaOut = await isQuotaExhausted(kind)
 
     // 命中未过期缓存：零上游调用、不消耗额度；若当日额度已用尽则显式标明 degraded=quota
     if (hit && !hit.stale) {
@@ -348,7 +349,7 @@ export function createWorker(options = {}) {
         if (path === '/api/status') {
           return respond({
             ok: true,
-            counters: counter.snapshot(),
+            counters: await counter.snapshot(),
             cache: '24h + memory fallback',
             upstreamConfigured: !!env.ZHIHU_API_KEY,
             deepseekConfigured: !!env.DEEPSEEK_API_KEY,
@@ -412,13 +413,31 @@ export function createWorker(options = {}) {
   }
 }
 
-// 默认导出：模块级单例，跨请求复用同一份计数器与内存缓存。
-// 若每次 fetch 都 createWorker()，每日调用上限与 24h 缓存会随请求归零失效。
+// 默认导出：模块级单例，跨请求复用同一份缓存。
+// 计数优先走 Durable Object（跨 isolate 强一致，保证每日上限真正生效）；
+// 未绑定 QUOTA 时退回内存计数器（本地测试 / 未配置绑定）。
+// 若每次 fetch 都 createWorker()，24h 缓存会随请求归零失效。
 const defaultCounter = createCounter()
 const defaultCache = createCache()
 
+// 内存计数器的 Promise 包装，接口与 DO 计数器一致
+const asAsyncCounter = (c) => ({
+  async take(kind) {
+    return c.take(kind)
+  },
+  async peek(kind) {
+    return c.peek(kind)
+  },
+  async snapshot() {
+    return c.snapshot()
+  },
+})
+
 export default {
   fetch(request, env) {
-    return createWorker({ env, counter: defaultCounter, cache: defaultCache }).fetch(request)
+    const counter = env && env.QUOTA ? createQuotaCounter(env.QUOTA) : asAsyncCounter(defaultCounter)
+    return createWorker({ env, counter, cache: defaultCache }).fetch(request)
   },
 }
+
+export { QuotaDurableObject } from './quota.js'

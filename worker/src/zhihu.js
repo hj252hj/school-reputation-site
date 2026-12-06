@@ -28,7 +28,7 @@ export function createZhihuClient(options = {}) {
         error: { code: 'NO_UPSTREAM', message: '知乎上游未配置，前端回退预置数据' },
       }
     }
-    if (counter && !counter.take(upstreamKey)) {
+    if (counter && !(await counter.take(upstreamKey))) {
       return {
         ok: false,
         quota: true,

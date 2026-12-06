@@ -833,12 +833,14 @@ async function main() {
 
   // ---- 审查修复回归：P0 默认导出单例 / P1 无密钥不扣额度 / 业务码不重试 / Cache 保留期 ----
   const mod = await import('file://' + path.join(WORKER_SRC, 'index.js').replace(/\\/g, '/'))
-  check('P0 默认导出复用模块级 counter 与 cache（跨请求不归零）', () => {
+  check('P0 默认导出复用模块级 cache，计数优先 Durable Object（跨 isolate 强一致）', () => {
     const src = fs.readFileSync(path.join(WORKER_SRC, 'index.js'), 'utf8')
     assert.match(src, /const defaultCounter = createCounter\(\)/)
     assert.match(src, /const defaultCache = createCache\(\)/)
     const fetchSrc = src.slice(src.indexOf('export default'))
-    assert.match(fetchSrc, /counter: defaultCounter/)
+    // 绑定了 QUOTA 就走 DO 计数器；未绑定退回内存计数器，两者都不能每次新建
+    assert.match(fetchSrc, /env\.QUOTA \? createQuotaCounter\(env\.QUOTA\)/)
+    assert.match(fetchSrc, /asAsyncCounter\(defaultCounter\)/)
     assert.match(fetchSrc, /cache: defaultCache/)
   })
   await checkAsync('P0 默认导出连续请求共享同一计数（第二请求能看到第一请求的计数）', async () => {
@@ -922,6 +924,51 @@ async function main() {
     const hit = await cache.get(key)
     assert.ok(hit && hit.value && hit.value.v === 1, '编码后的 key 未能回读')
     assert.ok(calls.some((c) => c[0] === 'put' && /%E5%AE%89/.test(c[1])), 'key 未 encodeURIComponent')
+  })
+
+  // ---- 每日配额强一致：Durable Object 单实例串行，多 isolate 也不放大上限 ----
+  await checkAsync('P0 配额走 Durable Object：跨实例强一致、到上限即停、跨日自动清零', async () => {
+    const { QuotaDurableObject, createQuotaCounter } = await import('file://' + path.join(WORKER_SRC, 'quota.js').replace(/\\/g, '/'))
+    const { LIMITS } = await import('file://' + path.join(WORKER_SRC, 'counter.js').replace(/\\/g, '/'))
+
+    // 极简 Durable Object 状态替身：storage 用 Map 持久化，模拟单实例串行
+    const store = new Map()
+    const makeState = () => ({
+      storage: {
+        get: async (k) => store.get(k),
+        put: async (k, v) => { store.set(k, v) },
+      },
+    })
+    const doInstance = new QuotaDurableObject(makeState())
+
+    // 同一个 DO 实例被所有 isolate 共享：构造两个客户端，模拟两个实例各自计数
+    const namespace = {
+      idFromName: (n) => n,
+      get: () => ({ fetch: (url) => doInstance.fetch(new Request(url)) }),
+    }
+    const clientA = createQuotaCounter(namespace)
+    const clientB = createQuotaCounter(namespace)
+
+    const limit = LIMITS.deepseek
+    assert.equal(limit, 60, 'DeepSeek 上限应为 60')
+
+    // A 打满全部额度
+    for (let i = 0; i < limit; i++) {
+      assert.equal(await clientA.take('deepseek'), true, `第 ${i + 1} 次应成功`)
+    }
+    // 打满后 A 和 B 都必须被拒——若各实例各记一份，B 会错误地拿到额外 60 次
+    assert.equal(await clientA.take('deepseek'), false, 'A 超限后仍放行')
+    assert.equal(await clientB.take('deepseek'), false, 'B 跨实例计数未共享，额度被放大')
+
+    const snap = await clientB.peek('deepseek')
+    assert.equal(snap.count, limit, '计数应停在上限，不再自增')
+    assert.equal(snap.limit, limit)
+
+    // 跨日清零：把存储里的日期改成昨天，重新读应归零
+    const rec = store.get('quota')
+    rec.day = '2000-01-01'
+    store.set('quota', rec)
+    assert.equal(await clientA.peek('deepseek').then((s) => s.count), 0, '跨日未清零')
   })
 
   console.log('\n=== 汇总 ===')
