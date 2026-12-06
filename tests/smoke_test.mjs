@@ -431,6 +431,32 @@ async function main() {
     assert.match(appSrc, /parsed\.protocol === 'https:'/)
     // 不得再放行 http 明文外链
     assert.equal(/parsed\.protocol === 'http:'/.test(appSrc), false)
+  check('?api= 只允许同源 / 本站 Worker / localhost（拒绝外部域名劫持）', () => {
+    const htmlSrc = fs.readFileSync(path.join(ROOT, 'web/index.html'), 'utf8')
+    assert.match(htmlSrc, /sameOrigin/)
+    assert.match(htmlSrc, /trustedWorker/)
+    assert.match(htmlSrc, /isLocal/)
+    // 真实执行 index.html 中的配置脚本，验证外部域名确实被拒绝
+    const scripts = [...htmlSrc.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1])
+    const inline = scripts.find((x) => x.includes('APP_CONFIG'))
+    assert.ok(inline, '找不到内联配置脚本')
+    const makeCfg = (url) => {
+      const saved = { window: globalThis.window, location: globalThis.location, URLSearchParams: globalThis.URLSearchParams }
+      try {
+        globalThis.window = {}
+        globalThis.location = { href: url, origin: new URL(url).origin, search: new URL(url).search }
+        new Function(inline)()
+        return globalThis.window.APP_CONFIG
+      } finally { Object.assign(globalThis, saved) }
+    }
+    const base = 'https://hj252hj.github.io/school-reputation-site/'
+    const good = makeCfg(base + '?api=https://school-reputation-worker.school-reputation-site.workers.dev/api')
+    assert.match(good.API_BASE, /workers\.dev\/api$/, '本站 Worker 应被允许')
+    const evil = makeCfg(base + '?api=https://evil.test/steal')
+    assert.equal(evil.API_BASE, 'https://school-reputation-worker.school-reputation-site.workers.dev/api', '外部域名应被拒绝并回退默认')
+    const same = makeCfg(base + '?api=' + encodeURIComponent(base + 'api'))
+    assert.match(same.API_BASE, /github\.io/, '同源地址应被允许')
+  })
     const workerFiles = []
     ;(function walkWorker(d) {
       for (const n of fs.readdirSync(d)) {
@@ -762,7 +788,7 @@ async function main() {
     assert.match(fetchSrc, /cache: defaultCache/)
   })
   await checkAsync('P0 默认导出连续请求共享同一计数（第二请求能看到第一请求的计数）', async () => {
-    const { createCounter } = await import('file://' + path.join(WORKER_SRC, 'counter.js').replace(/\/g, '/'))
+  const { createCounter } = await import('file://' + path.join(WORKER_SRC, 'counter.js').replace(/\\/g, '/'))
     const counter = createCounter()
     const env = { ZHIHU_API_KEY: 'unit-test-placeholder' }
     // 第一次请求经过默认导出的单例 counter.take 计数 +1
@@ -820,6 +846,28 @@ async function main() {
     assert.match(storeSrc, /max-age=604800/)
     assert.equal(/max-age=86400/.test(storeSrc), false)
     assert.match(storeSrc, /encodeURIComponent\(key\)/)
+  })
+  await checkAsync('P1 CF Cache key 含中文/特殊字符仍能正确回读（编码一致）', async () => {
+    const { createCache } = await import('file://' + path.join(WORKER_SRC, 'store.js').replace(/\\/g, '/'))
+    const calls = []
+    const mem = new Map()
+    const cf = {
+      match(req) {
+        calls.push(['match', req.url])
+        return Promise.resolve(mem.get(req.url) || null)
+      },
+      put(req, res) {
+        calls.push(['put', req.url])
+        mem.set(req.url, res.clone())
+        return Promise.resolve()
+      },
+    }
+    const cache = createCache({ caches: { default: cf } })
+    const key = 'v7:school:安徽师范大学?x=1&y=中文'
+    await cache.set(key, { ok: true, v: 1 })
+    const hit = await cache.get(key)
+    assert.ok(hit && hit.value && hit.value.v === 1, '编码后的 key 未能回读')
+    assert.ok(calls.some((c) => c[0] === 'put' && /%E5%AE%89/.test(c[1])), 'key 未 encodeURIComponent')
   })
 
   console.log('\n=== 汇总 ===')

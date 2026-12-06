@@ -35,6 +35,7 @@ const code = [
     "['dorm','宿舍'],['canteen','食堂'],['career','就业'],['study','学习氛围'],['city','城市生活']" +
     '].map(([key,label]) => ({ key, label, keywords: [] }))',
   "const stripTags = (s) => String(s == null ? '' : s).replace(/<[^>]*>/g, '')",
+  grab('safeUrl'),
   grab('canonUrl'),
   grab('dedupePosts'),
   grab('dedupeCitations'),
@@ -42,14 +43,14 @@ const code = [
   grab('collectLayerPosts'),
   grab('inLayer'),
   grab('mergeSchoolCards'),
-  'globalThis.__F = { mergeSchoolCards, collectLayerPosts, inLayer }',
+  'globalThis.__F = { mergeSchoolCards, collectLayerPosts, inLayer, safeUrl }',
 ].join('\n')
 
 // stripTags 是纯函数，直接复用 app.js 中的定义
 const shim = ''
 const full = shim + code
 new Function(full)()
-const { mergeSchoolCards, collectLayerPosts } = globalThis.__F
+const { mergeSchoolCards, collectLayerPosts, safeUrl } = globalThis.__F
 
 let pass = 0
 let fail = 0
@@ -103,6 +104,13 @@ const liveCard = {
     },
   },
 }
+
+check('safeUrl 只放行 https 外链，拒绝 http:// 与 javascript: 伪协议', () => {
+  assert.equal(safeUrl('https://www.zhihu.com/answer/1'), 'https://www.zhihu.com/answer/1')
+  assert.equal(safeUrl('http://www.zhihu.com/answer/1'), '')
+  assert.equal(safeUrl('javascript:alert(1)'), '')
+  assert.equal(safeUrl('//evil.test/x'), '')
+})
 
 check('合并后宿舍维条数 >= 预置 13 条', () => {
   const merged = mergeSchoolCards(presetCard, liveCard)
