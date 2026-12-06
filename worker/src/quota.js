@@ -70,25 +70,47 @@ export class QuotaDurableObject {
 /**
  * 客户端：与内存计数器同接口（take/peek/snapshot），但返回 Promise。
  * 调用方统一用 await，内存计数器返回值也能被 await 兼容。
+ *
+ * 容错：DO 调用失败不能把整个接口打成 500，也不能放任无限调用（那就超支了）。
+ * 因此失败时降级到传入的内存计数器兜底：仍有上限（按 isolate 计，不完美但可控），
+ * 站点不中断，同时打印一条告警便于排查。
  */
-export function createQuotaCounter(namespace) {
+export function createQuotaCounter(namespace, options = {}) {
+  const fallback = options.fallback || null
+  const onError = options.onError || ((err) => console.warn('[quota] durable object 调用失败，降级内存计数：', err && err.message))
+
   const call = async (op, kind) => {
-    const stub = namespace.get(namespace.idFromName('global'))
-    const qs = '?op=' + encodeURIComponent(op) + (kind ? '&kind=' + encodeURIComponent(kind) : '')
-    const res = await stub.fetch('https://quota/' + qs)
-    return res.json()
+    try {
+      const stub = namespace.get(namespace.idFromName('global'))
+      const qs = '?op=' + encodeURIComponent(op) + (kind ? '&kind=' + encodeURIComponent(kind) : '')
+      const res = await stub.fetch('https://quota/' + qs)
+      if (!res || !res.ok) throw new Error('quota upstream status ' + (res && res.status))
+      return await res.json()
+    } catch (err) {
+      onError(err)
+      return null
+    }
   }
 
   return {
     async take(kind) {
       const r = await call('take', kind)
-      return r && r.ok === true
+      if (r) return r.ok === true
+      // DO 不可用：降级内存计数，仍守住上限，绝不无条件放行
+      if (fallback && typeof fallback.take === 'function') return fallback.take(kind)
+      return false
     },
     async peek(kind) {
-      return call('peek', kind)
+      const r = await call('peek', kind)
+      if (r) return r
+      if (fallback && typeof fallback.peek === 'function') return fallback.peek(kind)
+      return { count: 0, limit: 0, day: '' }
     },
     async snapshot() {
-      return call('snapshot')
+      const r = await call('snapshot')
+      if (r) return r
+      if (fallback && typeof fallback.snapshot === 'function') return fallback.snapshot()
+      return {}
     },
   }
 }

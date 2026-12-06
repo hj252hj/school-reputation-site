@@ -435,7 +435,9 @@ const asAsyncCounter = (c) => ({
 
 export default {
   fetch(request, env) {
-    const counter = env && env.QUOTA ? createQuotaCounter(env.QUOTA) : asAsyncCounter(defaultCounter)
+    const memCounter = asAsyncCounter(defaultCounter)
+    // 绑定 QUOTA 时用 DO 强一致计数；DO 故障时 createQuotaCounter 内部降级到 memCounter 兜底
+    const counter = env && env.QUOTA ? createQuotaCounter(env.QUOTA, { fallback: memCounter }) : memCounter
     return createWorker({ env, counter, cache: defaultCache }).fetch(request)
   },
 }

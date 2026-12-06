@@ -839,7 +839,7 @@ async function main() {
     assert.match(src, /const defaultCache = createCache\(\)/)
     const fetchSrc = src.slice(src.indexOf('export default'))
     // 绑定了 QUOTA 就走 DO 计数器；未绑定退回内存计数器，两者都不能每次新建
-    assert.match(fetchSrc, /env\.QUOTA \? createQuotaCounter\(env\.QUOTA\)/)
+    assert.match(fetchSrc, /env\.QUOTA \? createQuotaCounter\(env\.QUOTA, \{ fallback: memCounter \}\)/)
     assert.match(fetchSrc, /asAsyncCounter\(defaultCounter\)/)
     assert.match(fetchSrc, /cache: defaultCache/)
   })
@@ -969,6 +969,28 @@ async function main() {
     rec.day = '2000-01-01'
     store.set('quota', rec)
     assert.equal(await clientA.peek('deepseek').then((s) => s.count), 0, '跨日未清零')
+  })
+
+  // ---- DO 故障时降级内存计数：既不打 500，也不无条件放行 ----
+  await checkAsync('P0 配额 DO 故障降级内存计数：不抛错、仍守上限、不放行', async () => {
+    const { createQuotaCounter } = await import('file://' + path.join(WORKER_SRC, 'quota.js').replace(/\\/g, '/'))
+    const { createCounter, LIMITS } = await import('file://' + path.join(WORKER_SRC, 'counter.js').replace(/\\/g, '/'))
+    const brokenNamespace = {
+      idFromName: (n) => n,
+      get: () => ({ fetch: async () => { throw new Error('DO unavailable') } }),
+    }
+    const mem = createCounter()
+    const c = createQuotaCounter(brokenNamespace, { fallback: mem, onError: () => {} })
+
+    // 打满内存兜底的上限
+    const limit = LIMITS.deepseek
+    for (let i = 0; i < limit; i++) assert.equal(await c.take('deepseek'), true)
+    // 兜底也到上限后必须拒绝——不能因为 DO 挂了就无限调用
+    assert.equal(await c.take('deepseek'), false, 'DO 故障时兜底未守住上限')
+    assert.equal(mem.peek('deepseek').count, limit)
+    // peek/snapshot 不抛错
+    assert.equal((await c.peek('deepseek')).count, limit)
+    assert.ok((await c.snapshot()).deepseek)
   })
 
   console.log('\n=== 汇总 ===')
