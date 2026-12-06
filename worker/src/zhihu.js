@@ -20,19 +20,19 @@ export function createZhihuClient(options = {}) {
 
   async function request(kind, endpoint, params, keyLabel) {
     const upstreamKey = kind === 'hotList' ? 'hotList' : 'zhihuSearch'
-    if (counter && !counter.take(upstreamKey)) {
-      return {
-        ok: false,
-        quota: true,
-        error: { code: 'QUOTA', message: '当日调用额度已用尽，请等待次日或查看缓存' },
-      }
-    }
-
+    // 先校验密钥：未配置上游时不能白扣当日额度
     const token = options.apiKey || ''
     if (!token) {
       return {
         ok: false,
         error: { code: 'NO_UPSTREAM', message: '知乎上游未配置，前端回退预置数据' },
+      }
+    }
+    if (counter && !counter.take(upstreamKey)) {
+      return {
+        ok: false,
+        quota: true,
+        error: { code: 'QUOTA', message: '当日调用额度已用尽，请等待次日或查看缓存' },
       }
     }
     const url = new URL(endpoint)
@@ -69,19 +69,25 @@ export function createZhihuClient(options = {}) {
         if (!response.ok) {
           return { ok: false, error: { code: 'UPSTREAM_' + response.status, message: '上游拒绝' } }
         }
-        const body = await response.json()
+        // HTTP 200 内的业务错误码：一律 0 重试。
+        // 只有明确的鉴权/限流/参数错误（NO_RETRY_BIZ）以外，旧逻辑仍会重试；
+        // 但业务错误重试没有意义，只会白白消耗当日额度，故统一不重试。
+        let body
+        try {
+          body = await response.json()
+        } catch (_) {
+          return { ok: false, error: { code: 'BAD_JSON', message: '上游响应非 JSON，未重试' } }
+        }
         const biz = Number(body.Code ?? 0)
         if (biz !== 0) {
-          if (NO_RETRY_BIZ.has(biz)) {
-            return {
-              ok: false,
-              quota: biz === 30001,
-              error: { code: 'BIZ_' + biz, message: body.Message || '上游业务错误，未重试' },
-            }
+          return {
+            ok: false,
+            quota: biz === 30001,
+            error: {
+              code: 'BIZ_' + biz,
+              message: body.Message || (NO_RETRY_BIZ.has(biz) ? '上游业务错误，未重试' : '上游业务错误'),
+            },
           }
-          lastError = { code: 'BIZ_' + biz, message: body.Message || '上游业务错误' }
-          if (attempt < maxRetries) continue
-          return { ok: false, error: lastError }
         }
         return { ok: true, data: body.Data || {}, keyLabel }
       } catch (err) {

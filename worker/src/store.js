@@ -24,7 +24,7 @@ export function createCache(options = {}) {
     options.caches || (typeof globalThis.caches !== 'undefined' ? globalThis.caches : null)
   const prefix = options.prefix || 'https://school-reputation.local/cache/'
 
-  const cfKey = (key) => new Request(prefix + key)
+  const cfKey = (key) => new Request(prefix + encodeURIComponent(key))
 
   return {
     async get(rawKey) {
@@ -55,7 +55,9 @@ export function createCache(options = {}) {
             new Response(JSON.stringify(value), {
               headers: {
                 'Content-Type': 'application/json',
-                'Cache-Control': 'public, max-age=86400',
+                // 物理保留期 7 天：业务新鲜度仍由 X-Cached-At 判定（24h 内新鲜），
+                // 过期后作为 stale 兜底仍可在边缘命中，不会被 CF Cache 立即淘汰。
+                'Cache-Control': 'public, max-age=604800',
                 'X-Cached-At': String(Date.now()),
               },
             })

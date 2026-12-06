@@ -425,10 +425,12 @@ async function main() {
     assert.match(indexSrc, /请回退预置数据/)
     assert.match(indexSrc, /catch\s*\(err\)/)
   })
-  check('前端外链协议白名单防 XSS（仅允许 http/https）与 Worker 零 Node 依赖', () => {
+  check('前端外链协议白名单防 XSS（仅允许 https）与 Worker 零 Node 依赖', () => {
     const appSrc = fs.readFileSync(path.join(ROOT, 'web/app.js'), 'utf8')
     assert.match(appSrc, /safeUrl/)
     assert.match(appSrc, /parsed\.protocol === 'https:'/)
+    // 不得再放行 http 明文外链
+    assert.equal(/parsed\.protocol === 'http:'/.test(appSrc), false)
     const workerFiles = []
     ;(function walkWorker(d) {
       for (const n of fs.readdirSync(d)) {
@@ -747,6 +749,77 @@ async function main() {
     assert.equal(body.queryNormalization.normalized, true)
     assert.equal(body.queryNormalization.original, '安庆师范')
     assert.ok(calls.every((c) => c.startsWith('安庆师范大学')), '查询词未归一: ' + calls.slice(0, 3))
+  })
+
+  // ---- 审查修复回归：P0 默认导出单例 / P1 无密钥不扣额度 / 业务码不重试 / Cache 保留期 ----
+  const mod = await import('file://' + path.join(WORKER_SRC, 'index.js').replace(/\\/g, '/'))
+  check('P0 默认导出复用模块级 counter 与 cache（跨请求不归零）', () => {
+    const src = fs.readFileSync(path.join(WORKER_SRC, 'index.js'), 'utf8')
+    assert.match(src, /const defaultCounter = createCounter\(\)/)
+    assert.match(src, /const defaultCache = createCache\(\)/)
+    const fetchSrc = src.slice(src.indexOf('export default'))
+    assert.match(fetchSrc, /counter: defaultCounter/)
+    assert.match(fetchSrc, /cache: defaultCache/)
+  })
+  await checkAsync('P0 默认导出连续请求共享同一计数（第二请求能看到第一请求的计数）', async () => {
+    const { createCounter } = await import('file://' + path.join(WORKER_SRC, 'counter.js').replace(/\/g, '/'))
+    const counter = createCounter()
+    const env = { ZHIHU_API_KEY: 'unit-test-placeholder' }
+    // 第一次请求经过默认导出的单例 counter.take 计数 +1
+    const fetchImpl = async () => new Response(JSON.stringify({ Code: 0, Data: { Items: [] } }), { status: 200 })
+    const origFetch = globalThis.fetch
+    globalThis.fetch = fetchImpl
+    try {
+      await mod.default.fetch(req('https://x.test/api/school?q=' + encodeURIComponent('测试高校')), env)
+      const own = counter.peek('zhihuSearch').count
+      assert.equal(own, 0, '对照组 counter 不应被默认导出使用')
+      // 第二次请求必须复用第一次的 counter：status 中计数应 > 0
+      const r = await mod.default.fetch(req('https://x.test/api/status'), env)
+      const s = await r.json()
+      assert.ok(
+        Number(s.counters.zhihuSearch.count) > 0,
+        '计数被重置: ' + JSON.stringify(s.counters.zhihuSearch)
+      )
+    } finally {
+      globalThis.fetch = origFetch
+    }
+  })
+  await checkAsync('P1 未配置密钥时不扣当日额度（NO_UPSTREAM）', async () => {
+    const { createZhihuClient } = await import('file://' + path.join(WORKER_SRC, 'zhihu.js').replace(/\\/g, '/'))
+    const { createCounter } = await import('file://' + path.join(WORKER_SRC, 'counter.js').replace(/\\/g, '/'))
+    const counter = createCounter()
+    const before = counter.peek('zhihuSearch').count
+    const client = createZhihuClient({ counter, apiKey: '', fetchImpl: async () => { throw new Error('should not fetch') } })
+    const r = await client.search('任意查询', 10)
+    assert.equal(r.ok, false)
+    assert.equal(r.error.code, 'NO_UPSTREAM')
+    assert.equal(counter.peek('zhihuSearch').count, before, '未配置密钥却扣了额度')
+  })
+  await checkAsync('P1 未知业务码与非法 JSON 一律 0 重试', async () => {
+    const { createZhihuClient } = await import('file://' + path.join(WORKER_SRC, 'zhihu.js').replace(/\\/g, '/'))
+    const { createCounter } = await import('file://' + path.join(WORKER_SRC, 'counter.js').replace(/\\/g, '/'))
+    let bizCalls = 0
+    const bizClient = createZhihuClient({
+      counter: createCounter(), apiKey: 'unit-test-placeholder',
+      fetchImpl: async () => { bizCalls += 1; return new Response(JSON.stringify({ Code: 99999, Message: 'weird' }), { status: 200 }) },
+    })
+    const rb = await bizClient.search('q', 10)
+    assert.equal(rb.ok, false)
+    assert.equal(bizCalls, 1, '未知业务码重试了 ' + bizCalls + ' 次')
+    let jsonCalls = 0
+    const jsonClient = createZhihuClient({
+      counter: createCounter(), apiKey: 'unit-test-placeholder',
+      fetchImpl: async () => { jsonCalls += 1; return new Response('not json at all', { status: 200 }) },
+    })
+    const rj = await jsonClient.search('q', 10)
+    assert.equal(rj.ok, false)
+    assert.equal(jsonCalls, 1, '非法 JSON 重试了 ' + jsonCalls + ' 次')
+  })
+  check('P1 缓存物理保留期覆盖 24h 业务 TTL，key 做 encodeURIComponent', () => {
+    const storeSrc = fs.readFileSync(path.join(WORKER_SRC, 'store.js'), 'utf8')
+    assert.match(storeSrc, /max-age=604800/)
+    assert.equal(/max-age=86400/.test(storeSrc), false)
+    assert.match(storeSrc, /encodeURIComponent\(key\)/)
   })
 
   console.log('\n=== 汇总 ===')

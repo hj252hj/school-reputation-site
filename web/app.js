@@ -24,16 +24,23 @@ const state = {
   queryNormalization: null,
 }
 
+// 异步请求序号：每发起一次视图切换就递增，回来时序号不符即丢弃结果，
+// 防止快速连续操作时慢响应覆盖当前视图。
+let viewSeq = 0
+const nextSeq = () => ++viewSeq
+const isStale = (seq) => seq !== viewSeq
+
 const $ = (sel) => document.querySelector(sel)
 const $$ = (sel) => Array.from(document.querySelectorAll(sel))
 const stripTags = (s) => String(s == null ? '' : s).replace(/<\/?[^>]+(>|$)/g, '')
 const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({
   '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
 })[c])
+// 外链只放行 https：防 http 明文劫持与 javascript: 等伪协议注入
 const safeUrl = (u) => {
   try {
     const parsed = new URL(String(u || '').trim())
-    return (parsed.protocol === 'https:' || parsed.protocol === 'http:') ? parsed.href : ''
+    return parsed.protocol === 'https:' ? parsed.href : ''
   } catch (_) {
     return ''
   }
@@ -116,6 +123,7 @@ function showView(name) {
 async function openHotTopic(term) {
   const q = String(term || '').trim()
   if (!q) return
+  const seq = nextSeq()
   state.hotTopic = q
   state.school = q
   state.dimension = 'dorm'
@@ -127,6 +135,7 @@ async function openHotTopic(term) {
   $('#school-content').innerHTML = '<div class="insufficient">正在检索…</div>'
 
   const res = await tryApi('/search', { query: q })
+  if (isStale(seq)) return
   const items = (res && res.items) || []
   $('#school-tips').innerHTML = sourceBadge(res && res.meta) +
     ' <span class="hint">检索词：「' + esc(q) + '」；以下为该议题的公开讨论，点击「查看原文」阅读完整内容。</span>'
@@ -141,6 +150,7 @@ async function openHotTopic(term) {
 /* ------------------------------------------------ 学校口碑卡 */
 
 async function openSchool(name) {
+  const seq = nextSeq()
   state.school = name
   state.dimension = 'dorm'
   state.hotTopic = ''
@@ -160,7 +170,7 @@ async function openSchool(name) {
   }
 
   const live = await tryApi('/school', { q: name })
-  if (state.school !== name || state.hotTopic) return
+  if (isStale(seq) || state.school !== name || state.hotTopic) return
   if (live && live.dimensions && Object.keys(live.dimensions).length) {
     // Worker 把简称归一成全称后，预置匹配也必须按全称来；否则「安师大」这类简称
     // 匹配不到名为「安徽师范大学」的预置，只剩 Worker 实时结果，丢掉预置兜底与 AI 归纳。
@@ -519,6 +529,7 @@ function syncMentorInputs(school, mentor) {
 }
 
 async function openMentor(school, mentor) {
+  const seq = nextSeq()
   syncMentorInputs(school, mentor)
   showView('mentor')
   $('#mentor-crumb').textContent = '导师参考 · ' + mentor
@@ -527,6 +538,7 @@ async function openMentor(school, mentor) {
     ' <span class="hint">仅展示与该校该导师相关、且通过相关性过滤的公开正面讨论</span>'
   $('#mentor-result').innerHTML = '正在查询…'
   const live = await tryApi('/mentor', { q: school, m: mentor })
+  if (isStale(seq)) return
   if (!live || !live.items) {
     $('#mentor-result').innerHTML = '<div class="insufficient">暂无可展示的真实公开正面讨论；未收录不代表负面。本站不会编造内容。</div>'
     return
@@ -567,9 +579,11 @@ function buildOfflineCompare(a, b) {
 }
 
 async function openCompare(a, b) {
+  const seq = nextSeq()
   showView('compare')
   $('#compare-result').innerHTML = '正在查询…'
   let data = await tryApi('/compare', { a, b })
+  if (isStale(seq)) return
   if (!data || !data.dimensions) {
     data = buildOfflineCompare(a, b)
   }
@@ -643,6 +657,22 @@ function bindEvents() {
     const a = $('#compare-a').value.trim()
     const b = $('#compare-b').value.trim()
     if (a && b) openCompare(a, b)
+  })
+  // 三个主输入框补绑回车提交
+  const submitSchool = () => {
+    const q = $('#school-input').value.trim()
+    if (q) openSchool(q)
+  }
+  const submitCompare = () => {
+    const a = $('#compare-a').value.trim()
+    const b = $('#compare-b').value.trim()
+    if (a && b) openCompare(a, b)
+  }
+  ;[['#school-input', submitSchool], ['#compare-a', submitCompare], ['#compare-b', submitCompare]].forEach(([sel, fn]) => {
+    const el = $(sel)
+    if (el) el.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') { e.preventDefault(); fn() }
+    })
   })
 }
 

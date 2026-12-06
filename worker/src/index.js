@@ -412,8 +412,13 @@ export function createWorker(options = {}) {
   }
 }
 
+// 默认导出：模块级单例，跨请求复用同一份计数器与内存缓存。
+// 若每次 fetch 都 createWorker()，每日调用上限与 24h 缓存会随请求归零失效。
+const defaultCounter = createCounter()
+const defaultCache = createCache()
+
 export default {
   fetch(request, env) {
-    return createWorker({ env }).fetch(request)
+    return createWorker({ env, counter: defaultCounter, cache: defaultCache }).fetch(request)
   },
 }
