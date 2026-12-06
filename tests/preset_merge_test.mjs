@@ -274,5 +274,34 @@ await checkAsync('真实 openSchool：Worker 不可用时，简称不停留在�
   assert.ok(!/正在加载/.test(viaAlias.tipsHtml), '不应停留在「正在加载」，实际：' + viaAlias.tipsHtml.slice(0, 200))
 })
 
+await checkAsync('真实 openSchool：发起新查询时维度按钮立即显示「—」占位，不残留上一校数字', async () => {
+  const elements = new Map()
+  const mkEl = () => ({
+    innerHTML: '', textContent: '', dataset: {}, value: '',
+    classList: { toggle() {}, add() {}, remove() {} },
+    addEventListener() {},
+  })
+  const doc = {
+    querySelector(sel) { if (!elements.has(sel)) elements.set(sel, mkEl()); return elements.get(sel) },
+    querySelectorAll() { return [] },
+  }
+  const saved = { window: globalThis.window, document: globalThis.document, location: globalThis.location, fetch: globalThis.fetch }
+  globalThis.window = { APP_CONFIG: { API_BASE: 'https://worker.example/api', MOCK: false, DEBUG: false }, scrollTo() {} }
+  globalThis.document = doc
+  globalThis.location = { href: 'https://pages.example/index.html', origin: 'https://pages.example', search: '' }
+  globalThis.fetch = () => new Promise(() => {})
+  try {
+    const appSrc = fs.readFileSync(path.join(ROOT, 'web/app.js'), 'utf8')
+    const cut = appSrc.indexOf('/* ------------------------------------------------ 导师参考')
+    const api = new Function(appSrc.slice(0, cut) + '\nreturn { openSchool }')()
+    api.openSchool('安徽大学')
+    const tabsHtml = elements.get('#tabs') ? elements.get('#tabs').innerHTML : ''
+    assert.ok(/宿舍（—）/.test(tabsHtml) && /城市生活（—）/.test(tabsHtml), '占位缺失，实际：' + tabsHtml.slice(0, 300))
+    assert.ok(!/宿舍（\d+）/.test(tabsHtml), '不应残留上一校数字，实际：' + tabsHtml.slice(0, 300))
+  } finally {
+    Object.assign(globalThis, saved)
+  }
+})
+
 console.log('\n预置兜底合并单测：PASS ' + pass + ' / FAIL ' + fail)
 if (fail) process.exitCode = 1
