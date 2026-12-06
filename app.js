@@ -160,6 +160,11 @@ async function openSchool(name) {
   $('#school-meta').innerHTML = ''
   $('#school-tips').textContent = '正在加载…'
   $('#school-content').innerHTML = ''
+  // 新搜索开始即把维度按钮重置为加载占位，避免异步返回前残留上一所学校的数字
+  $('#tabs').innerHTML = DIMENSIONS.map((d) =>
+    '<button class="tab ' + (d.key === state.dimension ? 'active' : '') + '" data-dim="' + d.key + '">' +
+    d.label + '（—）</button>'
+  ).join('') + '<div class="count-note">' + esc(COUNT_NOTE_SCHOOL) + '</div>'
 
   const findPreset = (n) => ((state.presets && state.presets.schools) || []).find((s) => s.name === n)
   const preset = findPreset(name)
@@ -230,14 +235,31 @@ function dedupeCitations(list) {
   })
 }
 
-/** 结论去重：同一维度内逐字相同的结论只留一条，并对其引用去重 */
+/** 结论去重：逐字相同，或归一化后共享 10 字以上连续片段（同一句的改写），只留一条 */
+function claimNearKey(text) {
+  return stripTags(text || '').toLowerCase().replace(/[^一-龥a-z0-9]/g, '')
+}
+function claimNearDup(a, b) {
+  const ka = claimNearKey(a)
+  const kb = claimNearKey(b)
+  if (!ka || !kb) return false
+  if (ka === kb) return true
+  // 长公共子串：滚动 DP，同一句增删几个字仍能识别
+  const dp = new Array(kb.length + 1).fill(0)
+  let best = 0
+  for (let i = 1; i <= ka.length; i += 1) {
+    for (let j = kb.length; j >= 1; j -= 1) {
+      dp[j] = ka[i - 1] === kb[j - 1] ? dp[j - 1] + 1 : 0
+      if (dp[j] > best) best = dp[j]
+    }
+  }
+  return best >= 10
+}
 function dedupeClaims(list) {
-  const seen = new Set()
   const out = []
   for (const c of list || []) {
-    const key = stripTags(c && c.text).replace(/[^一-龥A-Za-z0-9]/g, '')
-    if (!key || seen.has(key)) continue
-    seen.add(key)
+    const text = stripTags(c && c.text)
+    if (!text || out.some((prev) => claimNearDup(prev.text, text))) continue
     out.push({ ...c, citations: dedupeCitations(c.citations) })
   }
   return out
